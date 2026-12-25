@@ -27,6 +27,7 @@ POST /mcp                 JSON-RPC 2.0 (initialize, tools/list, tools/call)
 
 from __future__ import annotations
 
+import hmac
 import json
 import threading
 import urllib.parse
@@ -208,7 +209,7 @@ class APIServer:
                 if not supplied:
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     supplied = (query.get("token") or [""])[0]
-                return bool(supplied) and supplied == expected
+                return hmac.compare_digest(supplied.encode(), expected.encode())
 
             # ------------------------------------------------------- GET routes
             def do_GET(self) -> None:  # noqa: N802

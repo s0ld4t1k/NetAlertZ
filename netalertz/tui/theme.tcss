@@ -1,4 +1,5 @@
-/* FingTUI terminal theme — flat, dark, Omarchy-flavoured, no web chrome. */
+/* FingTUI — CRT terminal in an Omarchy layout: thin square frames, titles in
+   the border, the focused frame lit, no fills. */
 
 Screen {
     background: $background;
@@ -43,7 +44,6 @@ TopBar {
 #top-sub {
     height: 1;
     color: $text-muted;
-    text-style: italic;
 }
 
 #top-spacer {
@@ -188,8 +188,14 @@ NavItem.active .nav-label {
 .panel {
     height: 1fr;
     background: $surface;
-    border: round $primary 25%;
+    border: solid $primary 40%;
+    border-title-color: $primary;
+    border-title-style: bold;
     padding: 0 1;
+}
+
+.panel:focus-within {
+    border: heavy $primary;
 }
 
 .panel-title {
@@ -206,51 +212,102 @@ NavItem.active .nav-label {
 
 /* --------------------------------------------------------------------- KPIs */
 #stat-row, #dash-stats, #people-stats, #security-stats {
-    height: 7;
+    height: 6;
     margin: 0 0 1 0;
 }
 
 StatCard {
     width: 1fr;
-    height: 7;
+    height: 6;
     margin-right: 1;
     padding: 0 1;
     background: $surface;
-    border: round $primary 25%;
+    border: solid $primary 40%;
+    border-title-color: $primary;
+    border-title-style: bold;
 }
 
 StatCard:last-of-type {
     margin-right: 0;
 }
 
-.stat-label {
-    height: 1;
-    color: $text-muted;
-    text-style: bold;
-}
-
 .stat-value {
     height: 3;
     color: $primary;
     text-style: bold;
-    content-align: left middle;
 }
 
 .stat-note {
     height: 1;
     color: $text-muted;
-    text-style: italic;
 }
 
-.tone-success { border: round $success 45%; }
+.tone-success { border: solid $success 60%; border-title-color: $success; }
 .tone-success .stat-value { color: $success; }
-.tone-error { border: round $error 45%; }
+.tone-error { border: solid $error 60%; border-title-color: $error; }
 .tone-error .stat-value { color: $error; }
-.tone-warning { border: round $warning 45%; }
+.tone-warning { border: solid $warning 60%; border-title-color: $warning; }
 .tone-warning .stat-value { color: $warning; }
-.tone-secondary { border: round $secondary 45%; }
+.tone-secondary { border: solid $secondary 60%; border-title-color: $secondary; }
 .tone-secondary .stat-value { color: $secondary; }
 .tone-muted .stat-value { color: $text-muted; }
+
+/* ---------------------------------------------------------------- controls */
+* {
+    scrollbar-size-vertical: 1;
+    scrollbar-size-horizontal: 1;
+    scrollbar-color: $primary 50%;
+    scrollbar-color-hover: $primary;
+    scrollbar-color-active: $primary;
+    scrollbar-corner-color: $background;
+    scrollbar-background: $background;
+    scrollbar-background-hover: $background;
+    scrollbar-background-active: $background;
+}
+
+Button {
+    background: transparent;
+    color: $foreground;
+    border: solid $primary 40%;
+    text-style: none;
+}
+
+Button.-primary { color: $primary; border: solid $primary; text-style: bold; }
+Button.-success { color: $success; border: solid $success; }
+Button.-warning { color: $warning; border: solid $warning; }
+Button.-error { color: $error; border: solid $error; }
+
+Button:hover, Button:focus, Button.-active {
+    background: $primary;
+    color: $background;
+    border: solid $primary;
+    text-style: bold;
+}
+
+Button.-error:hover, Button.-error:focus {
+    background: $error;
+    border: solid $error;
+}
+
+Input, TextArea, SelectCurrent, Select > SelectOverlay {
+    background: transparent;
+    border: solid $primary 40%;
+    padding: 0 1;
+}
+
+Select > SelectOverlay {
+    background: $background;
+}
+
+Input:focus, TextArea:focus, Select:focus > SelectCurrent {
+    background: transparent;
+    border: heavy $primary;
+}
+
+Toast {
+    background: $background;
+    border: solid $primary;
+}
 
 /* ------------------------------------------------------------------- toolbar */
 .toolbar {
@@ -322,8 +379,14 @@ DataTable > .datatable--header {
 }
 
 DataTable > .datatable--cursor {
-    background: $primary 28%;
+    background: $primary 20%;
     color: $foreground;
+}
+
+DataTable:focus > .datatable--cursor {
+    background: $primary;
+    color: $background;
+    text-style: bold;
 }
 
 DataTable > .datatable--even-row {
@@ -345,8 +408,8 @@ DataTable > .datatable--hover {
 
 #dash-head-text {
     width: 1fr;
-    height: 4;
-    content-align: left middle;
+    height: 1fr;
+    content-align: left top;
 }
 
 #dash-headline {
@@ -368,11 +431,11 @@ DataTable > .datatable--hover {
 }
 
 #dash-stats {
-    height: 7;
+    height: 6;
 }
 
 #dash-mid {
-    height: 13;
+    height: 15;
     margin-bottom: 1;
 }
 
@@ -496,7 +559,7 @@ DataTable > .datatable--hover {
 #tools-output {
     height: 1fr;
     background: $panel;
-    border: round $primary 15%;
+    border: solid $primary 15%;
     padding: 0 1;
 }
 
@@ -525,7 +588,7 @@ DataTable > .datatable--hover {
 #report-preview {
     height: 1fr;
     background: $panel;
-    border: round $primary 15%;
+    border: solid $primary 15%;
     padding: 0 1;
 }
 
@@ -603,14 +666,14 @@ DataTable > .datatable--hover {
 
 .api-actions Button {
     margin-right: 1;
-    min-width: 11;
+    min-width: 9;
 }
 
 /* --------------------------------------------------------------------- help */
 #help-scroll {
     height: 1fr;
     background: $surface;
-    border: round $primary 20%;
+    border: solid $primary 20%;
 }
 
 #help-body {
@@ -629,7 +692,7 @@ ScheduleModal, PersonModal, NetworkModal, MemberModal, NewDeviceModal {
     height: auto;
     max-height: 92%;
     background: $surface;
-    border: thick $primary 45%;
+    border: double $primary 45%;
     padding: 1 2;
 }
 
@@ -696,7 +759,6 @@ ScheduleModal, PersonModal, NetworkModal, MemberModal, NewDeviceModal {
 .field-hint {
     height: auto;
     color: $text-muted;
-    text-style: italic;
 }
 
 .form-row Input {
@@ -740,7 +802,7 @@ DeviceDetailScreen {
     width: 94%;
     height: 92%;
     background: $surface;
-    border: thick $primary 50%;
+    border: double $primary 50%;
     padding: 0 1;
 }
 
@@ -843,7 +905,7 @@ TabPane {
 #tool-output {
     height: 1fr;
     background: $panel;
-    border: round $primary 15%;
+    border: solid $primary 15%;
     padding: 0 1;
 }
 
@@ -851,7 +913,6 @@ TabPane {
     height: 4;
     align: right middle;
     border-top: solid $primary 20%;
-    padding-top: 1;
 }
 
 #detail-actions Button {
@@ -871,10 +932,6 @@ TabPane {
 
 #app-shell.short #dash-stats StatCard {
     height: 6;
-}
-
-#app-shell.short #dash-stats .stat-value {
-    height: 2;
 }
 
 #app-shell.short #dash-mid {
@@ -962,6 +1019,34 @@ TabPane {
     width: 34;
 }
 
+#app-shell.tiny #footer-meta,
+#app-shell.tiny .toolbar-title,
+#app-shell.tiny .subhead .hint,
+#app-shell.tiny .stat-note {
+    display: none;
+}
+
+#app-shell.tiny .search-input {
+    min-width: 20;
+}
+
+#app-shell.tiny .toolbar Select {
+    width: 21;
+}
+
+#app-shell.tiny .toolbar Button {
+    min-width: 6;
+    padding: 0;
+}
+
+#app-shell.tiny #dash-health-panel {
+    height: 12;
+}
+
+#app-shell.tiny #dash-mid {
+    height: 22;
+}
+
 #app-shell.tiny #network-detail-panel {
     display: none;
 }
@@ -989,4 +1074,57 @@ FooterBar {
     height: 1;
     color: $text-muted;
     content-align: right middle;
+}
+
+/* ---------------------------------------------------------- progress / busy */
+#scan-phase {
+    height: 1;
+    color: $accent;
+    display: none;
+}
+
+#scan-bar {
+    width: 1fr;
+    height: 1;
+    display: none;
+}
+
+#dash-head.scanning {
+    height: 6;
+}
+
+#dash-head.scanning #scan-phase,
+#dash-head.scanning #scan-bar {
+    display: block;
+}
+
+Bar > .bar--bar {
+    color: $warning;
+}
+
+Bar > .bar--complete {
+    color: $success;
+}
+
+Bar > .bar--indeterminate {
+    color: $accent;
+}
+
+PercentageStatus {
+    color: $primary;
+    text-style: bold;
+}
+
+#tools-spin {
+    width: 4;
+    height: 3;
+    display: none;
+    color: $accent;
+}
+
+.busy-label {
+    width: auto;
+    height: 3;
+    color: $accent;
+    content-align: left middle;
 }

@@ -8,10 +8,10 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Select, Static
+from textual.widgets import Button, Select, Static
 
 from ...engine import Engine
-from ..widgets import event_text, level_color, safe
+from ..widgets import PlainTable as DataTable, event_text, level_color, safe
 from .base import BaseView, restore_table_cursor, table_cursor_key
 
 ALERT_FILTERS = [

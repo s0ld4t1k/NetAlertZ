@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Input, Label, Select, Static, Switch, TextArea
+from textual.widgets import Button, DataTable, Digits, Input, Label, Select, Static, Switch, TextArea
 
 STATUS_COLORS = {
     "online": "#9ece6a",
@@ -78,9 +77,19 @@ EVENT_COLORS = {
 }
 
 
+def meter_text(value: float, maximum: float, color: str, width: int = 14) -> Text:
+    """A compact block-character meter, e.g. ▓▓▓▓▓░░░░ for a risk/level gauge."""
+    ratio = 0.0 if maximum <= 0 else max(0.0, min(1.0, value / maximum))
+    filled = round(ratio * width)
+    text = Text()
+    text.append("▓" * filled, style=color)
+    text.append("░" * (width - filled), style="dim")
+    return text
+
+
 def safe(value: object) -> str:
-    """Escape text for Rich markup."""
-    return escape(str(value if value is not None else ""))
+    """Escape text for a Static. Rich's escape() misses unclosed tags such as "[bold"."""
+    return str(value if value is not None else "").replace("[", "\\[")
 
 
 def level_color(level: str | None) -> str:
@@ -115,6 +124,17 @@ def clock_parts() -> tuple[str, str]:
     """Return the current local time and date strings."""
     now = datetime.now()
     return now.strftime("%H:%M:%S"), now.strftime("%a %d %b")
+
+
+class PlainTable(DataTable):
+    """DataTable that shows strings literally: device names are untrusted."""
+
+    def __init__(self, **kwargs) -> None:
+        # The focused row is inverted, so its text must take the cursor colour.
+        super().__init__(**{"cursor_foreground_priority": "css", **kwargs})
+
+    def add_row(self, *cells, **kwargs):
+        return super().add_row(*(Text(c) if isinstance(c, str) else c for c in cells), **kwargs)
 
 
 class NavItem(Horizontal):
@@ -179,19 +199,22 @@ class StatCard(Vertical):
         id: str | None = None,
     ) -> None:
         super().__init__(id=id, classes=f"stat-card tone-{tone}")
-        self.initial_label = label
+        self.tone = tone
+        self.border_title = label.upper()
         self.initial_value = value
         self.initial_note = note
 
     def compose(self) -> ComposeResult:
-        """Compose label, value and footnote."""
-        yield Static(self.initial_label, classes="stat-label")
-        yield Static(self.initial_value, classes="stat-value")
+        """Compose value and footnote; the label is the border title."""
+        yield Digits(self.initial_value, classes="stat-value")
         yield Static(self.initial_note, classes="stat-note")
 
-    def update_stat(self, value: str | int, note: str | None = None) -> None:
-        """Update the displayed value and optional note."""
-        self.query_one(".stat-value", Static).update(str(value))
+    def update_stat(self, value: str | int, note: str | None = None, tone: str | None = None) -> None:
+        """Update the displayed value and optional note and tone."""
+        if tone and tone != self.tone:
+            self.remove_class(f"tone-{self.tone}").add_class(f"tone-{tone}")
+            self.tone = tone
+        self.query_one(".stat-value", Digits).update(str(value))
         if note is not None:
             self.query_one(".stat-note", Static).update(note)
 
@@ -326,6 +349,7 @@ __all__ = [
     "Label",
     "ModalShell",
     "NavItem",
+    "PlainTable",
     "STATUS_COLORS",
     "STATUS_GLYPHS",
     "Select",
@@ -339,6 +363,7 @@ __all__ = [
     "clock_parts",
     "event_text",
     "level_color",
+    "meter_text",
     "safe",
     "status_cell",
     "status_text",

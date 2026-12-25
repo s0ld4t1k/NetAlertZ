@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from rich.markup import escape
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, Static
 
 from ...engine import Engine
-from ..widgets import StatCard, level_color
+from ..widgets import safe as escape
+from ..widgets import PlainTable as DataTable, StatCard, level_color
 from .base import BaseView, restore_table_cursor, selected_row, table_cursor_key
 
 
@@ -98,8 +98,8 @@ class SecurityView(BaseView):
             grade_card.update_stat(
                 str(latest.get("grade") or "?"),
                 f"risk {level} · score {latest.get('risk_score', 0)} · {latest.get('ago') or ''}",
+                "error" if level == "high" else "warning" if level == "medium" else "success",
             )
-            grade_card.set_class(True, f"tone-{'error' if level == 'high' else 'warning' if level == 'medium' else 'success'}")
         else:
             grade_card.update_stat("—", "no audit run yet")
         significant = int(latest.get("finding_count") or 0) if latest else 0
@@ -112,8 +112,7 @@ class SecurityView(BaseView):
         )
         flagged = sum(int(cam.get("suspected") or 0) for cam in cameras[:1]) if cameras else 0
         cam_card = self.query_one("#sec-stat-cameras", StatCard)
-        cam_card.update_stat(str(flagged), f"{cameras[0].get('cameras_found', 0) if cameras else 0} cameras in latest scan")
-        cam_card.set_class(True, "tone-success" if not flagged else "tone-error")
+        cam_card.update_stat(str(flagged), f"{cameras[0].get('cameras_found', 0) if cameras else 0} cameras in latest scan", "error" if flagged else "success")
         open_outages = sum(1 for row in outages if row.get("active"))
         self.query_one("#sec-stat-outages", StatCard).update_stat(
             str(open_outages), f"{len(outages)} recorded · {'ongoing' if open_outages else 'all clear'}"

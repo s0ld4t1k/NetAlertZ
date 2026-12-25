@@ -129,8 +129,10 @@ class PromptModal(BaseModal):
         int_only: bool = False,
         hint: str = "",
         allow_empty: bool = False,
+        password: bool = False,
     ) -> None:
         super().__init__()
+        self.password = password
         self.title_text = title
         self.input_label = label
         self.default = default
@@ -143,7 +145,7 @@ class PromptModal(BaseModal):
         """Render the input field."""
         yield FormRow(
             self.input_label,
-            Input(value=str(self.default), placeholder=self.placeholder, id="prompt-input"),
+            Input(value=str(self.default), placeholder=self.placeholder, password=self.password, id="prompt-input"),
             self.hint,
         )
 
@@ -413,7 +415,7 @@ class ScheduleModal(BaseModal):
                 allow_blank=False,
                 id="sched-action",
             ),
-            "pause = stop monitoring, block/unblock = access rule, notify = alert only.",
+            "pause/block = firewall rule on this computer until the window ends, notify = alert only.",
         )
         yield FormRow("Start time", Input(value=str(sched.get("start_time") or "22:00"), placeholder="HH:MM", id="sched-start"))
         yield FormRow("End time", Input(value=str(sched.get("end_time") or "07:00"), placeholder="HH:MM", id="sched-end"))

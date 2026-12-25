@@ -16,7 +16,6 @@ import re
 from typing import Any
 
 from .utils import (
-    LINUX,
     MACOS,
     WINDOWS,
     normalize_mac,
@@ -31,6 +30,10 @@ def _rule_name(mac: str) -> str:
     return f"fingtu-{cleaned[:48] or 'device'}"
 
 
+def _pf_anchor(mac: str) -> str:
+    return _rule_name(mac).replace("-", "/", 1)
+
+
 def _admin_shell() -> tuple[list[str], str]:
     """Return a command prefix that runs privileged commands without a prompt."""
     if not WINDOWS:
@@ -43,6 +46,15 @@ def _admin_shell() -> tuple[list[str], str]:
             return ["sudo", "-n"], "Administrator privileges are required. Enable passwordless sudo for the firewall tool or run FingTUI as root."
         return [], "Administrator privileges are required, but sudo was not found."
     return [], "Administrator privileges are required. Run the terminal as Administrator."
+
+
+def admin_prefix() -> list[str]:
+    """Command prefix for privileged tools; never prompts for a password."""
+    return _admin_shell()[0]
+
+
+PF_ANCHOR_LINE = 'anchor "fingtu/*"'
+LOCAL_ONLY = "Only traffic with this computer is blocked; use the router to cut a device off the internet."
 
 
 class AccessControl:
@@ -84,7 +96,7 @@ class AccessControl:
                 "can_block": bool(has_netsh and admin),
                 "privileged": admin,
                 "detail": (
-                    "Windows Defender Firewall rules are managed with netsh."
+                    f"Windows Defender Firewall rules are managed with netsh. {LOCAL_ONLY}"
                     if admin
                     else _admin_shell()[1]
                 )
@@ -94,10 +106,10 @@ class AccessControl:
         if MACOS:
             has_pf = bool(which("pfctl") or os.path.exists("/sbin/pfctl"))
             prefix, privilege_msg = _admin_shell()
-            privileged = not prefix or bool(prefix)
-            # Probe passwordless sudo without prompting.
+            privileged = not prefix
+            # Probe the tool itself: sudoers may allow pfctl and nothing else.
             if prefix:
-                code, _, _ = run_command([*prefix, "true"], timeout=5)
+                code, _, _ = run_command([*prefix, which("pfctl") or "/sbin/pfctl", "-s", "info"], timeout=5)
                 privileged = code == 0
             can_block = bool(has_pf and privileged)
             if not has_pf:
@@ -106,8 +118,7 @@ class AccessControl:
                 detail = privilege_msg
             else:
                 detail = (
-                    "pfctl anchor 'fingtu' (requires passwordless sudo; add "
-                    '`anchor "fingtu"` to /etc/pf.conf for the rules to be evaluated).'
+                    f'{LOCAL_ONLY} Needs `{PF_ANCHOR_LINE}` in /etc/pf.conf.'
                 )
             return {
                 "backend": "pfctl anchor",
@@ -120,8 +131,8 @@ class AccessControl:
         has_iptables = bool(which("iptables"))
         prefix, privilege_msg = _admin_shell()
         privileged = True
-        if prefix:
-            code, _, _ = run_command([*prefix, "true"], timeout=5)
+        if prefix and has_iptables:
+            code, _, _ = run_command([*prefix, "iptables", "-S", "INPUT"], timeout=5)
             privileged = code == 0
         can_block = bool(has_iptables and privileged)
         if not has_iptables:
@@ -131,8 +142,7 @@ class AccessControl:
         else:
             detail = (
                 "Dedicated iptables chain FINGTU filters traffic from/to blocked "
-                "devices; rules last until reboot. On a flat LAN use router ACLs "
-                "to block a device for the whole network."
+                f"devices until reboot. {LOCAL_ONLY}"
             )
         return {
             "backend": "iptables chain FINGTU",
@@ -199,6 +209,10 @@ class AccessControl:
                 simulated=True,
             )
 
+        routed = self.engine.router_result(device, "block", source)
+        if routed is not None:
+            return routed
+
         if WINDOWS:
             return self._block_windows(device, mac, ip, name, source)
         if MACOS:
@@ -222,6 +236,10 @@ class AccessControl:
                 "demo",
                 simulated=True,
             )
+
+        routed = self.engine.router_result(device, "unblock", "")
+        if routed is not None:
+            return routed
 
         if WINDOWS:
             return self._unblock_windows(device, mac, ip, name)
@@ -249,12 +267,13 @@ class AccessControl:
             if code != 0:
                 detail = (err2 or err or out2).strip()
                 return False, f"Could not create the FINGTU chain: {detail or 'permission denied'}"
-            for chain in ("INPUT", "OUTPUT", "FORWARD"):
-                c, _, _ = self._priv(["iptables", "-C", chain, "-j", "FINGTU"])
-                if c != 0:
-                    c2, _, e2 = self._priv(["iptables", "-I", chain, "1", "-j", "FINGTU"])
-                    if c2 != 0:
-                        return False, f"Could not attach FINGTU to {chain}: {(e2 or '').strip()}"
+        # Checked every time: a chain nobody jumps to blocks nothing.
+        for chain in ("INPUT", "OUTPUT", "FORWARD"):
+            c, _, _ = self._priv(["iptables", "-C", chain, "-j", "FINGTU"])
+            if c != 0:
+                c2, _, e2 = self._priv(["iptables", "-I", chain, "1", "-j", "FINGTU"])
+                if c2 != 0:
+                    return False, f"Could not attach FINGTU to {chain}: {(e2 or '').strip()}"
         return True, ""
 
     def _block_linux(self, device: dict, mac: str, ip: str, name: str, source: str) -> dict[str, Any]:
@@ -307,14 +326,18 @@ class AccessControl:
     def _block_macos(self, device: dict, mac: str, ip: str, name: str, source: str) -> dict[str, Any]:
         pfctl = which("pfctl") or "/sbin/pfctl"
         prefix, message = _admin_shell()
-        if not prefix:
-            admin_args: list[str] = []
-        else:
-            code, _, _ = run_command([*prefix, "true"], timeout=5)
-            if code != 0:
-                return self._result(False, message, "pfctl", False)
-            admin_args = prefix
-        anchor = _rule_name(mac)
+        admin_args = prefix
+        code, out, _ = run_command([*admin_args, pfctl, "-s", "rules"], timeout=6)
+        if code != 0:
+            return self._result(False, message, "pfctl", False)
+        # Without this line pf loads the rules but never evaluates them.
+        if PF_ANCHOR_LINE not in out:
+            return self._result(
+                False,
+                f"Not blocked: add `{PF_ANCHOR_LINE}` to /etc/pf.conf and run `sudo pfctl -f /etc/pf.conf`.",
+                "pfctl",
+            )
+        anchor = _pf_anchor(mac)
         rules = f"block drop quick from {ip} to any\nblock drop quick from any to {ip}\n"
         code, out, err = run_command(
             [*admin_args, pfctl, "-a", anchor, "-f", "-"],
@@ -329,24 +352,23 @@ class AccessControl:
         self._record_rule(mac, ip, "pfctl", source)
         return self._result(
             True,
-            f"{name} ({ip}) blocked in pf anchor {anchor}. Ensure `anchor \"fingtu-*\"` is evaluated in /etc/pf.conf.",
+            f"{name} ({ip}) blocked in pf anchor {anchor}. {LOCAL_ONLY}",
             "pfctl",
         )
 
     def _unblock_macos(self, device: dict, mac: str, ip: str, name: str) -> dict[str, Any]:
         pfctl = which("pfctl") or "/sbin/pfctl"
         prefix, message = _admin_shell()
-        admin_args: list[str] = []
+        admin_args = prefix
         if prefix:
-            code, _, _ = run_command([*prefix, "true"], timeout=5)
+            code, _, _ = run_command([*prefix, pfctl, "-s", "info"], timeout=5)
             if code != 0:
                 return self._result(
                     False,
                     f"Removing the pf anchor needs admin rights: {message}",
                     "pfctl",
                 )
-            admin_args = prefix
-        anchor = _rule_name(mac)
+        anchor = _pf_anchor(mac)
         code, out, err = run_command(
             [*admin_args, pfctl, "-a", anchor, "-F", "rules"],
             timeout=10,
@@ -437,7 +459,7 @@ class AccessControl:
             )
         if system == "Darwin":
             return (
-                "Grant passwordless sudo for /sbin/pfctl and add `anchor \"fingtu-*\"` to /etc/pf.conf "
+                "Grant passwordless sudo for /sbin/pfctl and add `anchor \"fingtu/*\"` to /etc/pf.conf "
                 "so the per-device anchors are evaluated; otherwise block the device in your router's admin page."
             )
         return (

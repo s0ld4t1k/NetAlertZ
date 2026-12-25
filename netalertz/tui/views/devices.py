@@ -11,13 +11,13 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Input, Select, Static
+from textual.widgets import Button, Input, Select, Static
 
 from ...config import export_dir
 from ...engine import Engine
 from ..detail import DeviceDetailScreen
 from ..modals import NewDeviceModal
-from ..widgets import safe, status_text
+from ..widgets import PlainTable as DataTable, safe, status_text
 from .base import BaseView, restore_table_cursor, selected_row, table_cursor_key
 
 FILTERS = [

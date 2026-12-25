@@ -8,11 +8,11 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, Static
 
 from ...engine import Engine
 from ..modals import ConfirmModal, MemberModal, NetworkModal
-from ..widgets import safe
+from ..widgets import PlainTable as DataTable, safe
 from .base import BaseView, restore_table_cursor, table_cursor_key
 
 

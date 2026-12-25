@@ -8,33 +8,24 @@ be rendered by the TUI, exposed through the local API and stored in SQLite.
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import json
 import os
-import platform
 import re
-import shutil
 import socket
 import ssl
-import statistics
-import struct
 import time
-import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
 from .scanner import (
     EXTRA_HIGH_PORTS,
-    PUBLIC_PORTS,
-    SERVICE_PORTS,
     scan_ports,
 )
 from .utils import (
-    LINUX,
     MACOS,
     WINDOWS,
-    in_network,
     is_ip,
     normalize_mac,
     run_command,
@@ -313,6 +304,7 @@ def port_scan(
         "ports": [],
         "open_ports": {},
         "duration_ms": 0,
+        "ok": False,
         "error": "",
     }
     if not is_ip(ip):
@@ -337,6 +329,7 @@ def port_scan(
     ]
     result["open_ports"] = {str(k): v for k, v in sorted(open_ports.items())}
     result["scanned"] = len(ports)
+    result["ok"] = True
     return result
 
 
@@ -387,19 +380,21 @@ def _http_json(url: str, timeout: float = 6) -> dict[str, Any]:
 
 def _measure_latency(samples: int = 5, timeout: float = 5) -> tuple[float, float]:
     values: list[float] = []
-    last_error: Exception | None = None
-    url = SPEED_DOWN_URL.format(bytes=0)
-    for _ in range(samples):
-        t0 = time.perf_counter()
-        req = urllib.request.Request(url, headers={"User-Agent": SPEED_UA, "Cache-Control": "no-cache"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                resp.read(2048)
-            values.append((time.perf_counter() - t0) * 1000)
-        except Exception as exc:  # network stack errors
-            last_error = exc
-    if not values:
-        raise RuntimeError(str(last_error or "Latency probe failed"))
+    url = urllib.parse.urlsplit(SPEED_DOWN_URL.format(bytes=0))
+    # One kept-alive connection: DNS, TCP and TLS setup are not latency.
+    conn = http.client.HTTPSConnection(url.netloc, timeout=timeout)
+    try:
+        for index in range(samples + 1):
+            t0 = time.perf_counter()
+            conn.request("GET", f"{url.path}?{url.query}", headers={"User-Agent": SPEED_UA})
+            conn.getresponse().read()
+            if index:  # the first request pays for the handshake
+                values.append((time.perf_counter() - t0) * 1000)
+    except (OSError, http.client.HTTPException) as exc:
+        if not values:
+            raise RuntimeError(f"Latency probe failed: {exc}") from exc
+    finally:
+        conn.close()
     avg = sum(values) / len(values)
     jitter = 0.0
     if len(values) > 1:

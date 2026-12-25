@@ -14,7 +14,7 @@ local SQLite database.
 
 | Fing capability | FingTUI implementation |
 | --- | --- |
-| **Discovery & recognition** | LAN sweep with `nmap`, ARP cache, `arp-scan`/`fping` when present, plus pure-Python TCP probes. Normalises MACs, resolves hostnames, looks up vendors from local OUI tables, infers device type/OS/risk and probes common ports. |
+| **Discovery & recognition** | LAN sweep with `nmap`, ARP cache, `arp-scan`/`fping` when present, plus pure-Python TCP probes. Asks devices for their names over mDNS and SSDP. Normalises MACs, resolves hostnames, looks up vendors from local OUI tables, infers device type/OS/risk and probes common ports. |
 | **24/7 monitoring** | Background scheduler checks arrivals, departures, online/offline transitions and internet outages; retention pruning keeps history bounded. |
 | **Events, alerts & notifications** | Timeline with alert inbox (read/unread, delete), plus optional desktop notifications, webhook, Telegram, SMTP email and in-app toasts. |
 | **People & presence** | Household directory with roles, presence sessions, tracked online time and per-device ownership. |
@@ -23,7 +23,7 @@ local SQLite database.
 | **Router security audit** | Grades the gateway and risky devices: exposed admin ports, weak services, suspicious endpoints and findings. |
 | **Hidden-camera detection** | Scans inventory for camera vendors, ports, names and traffic hints; flags suspected devices for review. |
 | **Outage detection** | Periodic connectivity probes record internet outages and downtime duration. |
-| **Block / unblock + Auto Block** | Honest OS firewall adapters: Linux `iptables` chain `FINGTU`, macOS `pfctl` anchor `fingtu`, Windows `netsh advfirewall` rules. Optionally auto-block unknown devices. Demo mode simulates the action. |
+| **Block / unblock + Auto Block** | Blocks traffic between a device and **this computer** (or everything, when this computer is the gateway). To cut a device off the internet, use the router. Honest OS firewall adapters: Linux `iptables` chain `FINGTU`, macOS `pfctl` anchor `fingtu/*`, Windows `netsh advfirewall` rules. Optionally auto-block unknown devices. Demo mode simulates the action. |
 | **Schedules & parental controls** | Time-window pause/block/unblock/notify rules for a device or the whole network. |
 | **Reports** | Markdown, HTML, CSV and JSON reports with in-app preview; saved under the exports folder. |
 | **Workspaces & members** | Multiple networks with roles (Owner/Admin/Member/Viewer), active-network switching and member management. |
@@ -83,17 +83,40 @@ netalertz
 netalertz [options]
 
   --db PATH          use a specific SQLite database file
-  --demo             seed a realistic demo network when the database is empty
-  --reset-demo       wipe the database and reload the demo dataset (destructive)
+  --demo             open a demo network, kept in its own database (demo.db)
+  --reset-demo       wipe the demo database (or the --db one) and reseed it
+  --headless         monitor in the background without the TUI until stopped
   --scan             run a discovery scan immediately after launch
   --no-scan          disable automatic and scheduled scanning for this session
-  --interval SECONDS override the scheduled scan interval (minimum 15)
+  --interval SECONDS override the scan interval for this session (minimum 15)
   --version          print the version
   -h, --help         show help
 ```
 
 Demo mode disables automatic scanning unless `--scan` is also given, so a demo
 never generates surprise network traffic.
+
+## Background monitoring
+
+Monitoring stops when the TUI closes. To keep it running, start the headless
+monitor; it also serves the local API when that is enabled:
+
+```bash
+./run.sh --headless
+```
+
+Only one instance monitors a database at a time. A TUI opened beside the
+headless monitor shows its data. To start at login, run that command from a
+launchd agent (macOS) or a systemd user service (Linux):
+
+```ini
+# ~/.config/systemd/user/fingtui.service
+[Service]
+ExecStart=/path/to/NetAlertZ/run.sh --headless
+Restart=on-failure
+[Install]
+WantedBy=default.target
+```
 
 ## Keyboard
 
@@ -103,7 +126,7 @@ never generates surprise network traffic.
 | `?` / `F1` | Open Help |
 | `s` | Run a discovery scan on the active network |
 | `r` | Refresh the current view |
-| `F2` | Cycle themes (persisted) |
+| `F2` | Cycle themes: `crt-amber` (default), `crt-green` and ten Omarchy palettes (persisted) |
 | `/` | Focus the view's search/filter |
 | `Enter` | Open the selected device or act on the selected row |
 | `Tab` | Move focus |
@@ -143,13 +166,13 @@ ports, `w` Wake-on-LAN, `b` speed test; in Reports `m` Markdown, `h` HTML,
 
 `--demo` seeds a realistic network (30 devices across 2 networks, 6 people,
 schedules, presence sessions, events, alerts, audits, camera scans, speed
-tests and outages). Re-running `--demo` leaves an existing database alone;
+tests and outages) in `~/.fingtu/demo.db`, apart from your real inventory.
 `--reset-demo` wipes and reseeds it. In demo mode firewall block/unblock is
 simulated and recorded in the timeline, and all data lives in the local
 database only.
 
 ```bash
-./run.sh --demo            # seed only when the database is empty
+./run.sh --demo            # open the demo database
 ./run.sh --reset-demo      # wipe and reseed (destructive)
 ```
 
@@ -166,7 +189,9 @@ database only.
    common TCP ports.
 4. **Reconcile** — match existing devices by MAC (or IP when no MAC is
    available), create new ones, mark missing devices offline and emit
-   arrival/departure/risk events.
+   arrival/departure/risk events. A device goes offline after three missed
+   scans. The first scan is a baseline with one summary alert, and more than
+   three joins or departures in one scan are also combined.
 5. **Monitor** — the scheduler enforces parental schedules, probes connectivity
    for outages, runs periodic scans/audits/camera/speed tests and prunes old
    history according to `retention_days`.
@@ -181,7 +206,7 @@ configured bearer token on every `/api/*` and `/mcp` request:
 curl -H "Authorization: Bearer $FINGTUI_TOKEN" http://127.0.0.1:8765/api/status
 ```
 
-The token is generated/rotated in Settings and shown masked there. The server
+The token is masked in Settings; press **Show** to reveal and copy it. The server
 can also start automatically when `api_enabled` is on.
 
 REST endpoints:
@@ -222,8 +247,8 @@ the legacy alias `NETALERTZ_HOME`):
 | `~/.fingtu/fingtu.log` | Rotating application log |
 | `~/.fingtu/exports/` | Generated reports and CSV exports |
 
-On first run, a legacy NetAlertZ database at `~/.netalertz/netalertz.db` is
-backed up to `*.v1.bak` and the new schema is created. Back up FingTUI by
+On first run, devices from a NetAlertZ 1.x database at
+`~/.netalertz/netalertz.db` are imported; the old file is not changed. Back up FingTUI by
 copying `fingtu.db`; there is no external service to restore.
 
 No telemetry leaves the machine unless you configure webhook, Telegram or
@@ -232,8 +257,33 @@ SMTP notifications. The API binds to loopback only.
 ## Themes
 
 Cycle with `F2`; the choice is saved in Settings. Palettes are dark, flat and
-high-contrast: `tokyo-night` (default), `matte-black`, `gruvbox`, `catppuccin`,
-`nord`, `everforest`, `kanagawa`, `rose-pine`, `hackerman`, `afterglow`.
+high-contrast. CRT phosphor: `crt-amber` (default) and `crt-green`; plus Omarchy
+palettes `tokyo-night`, `matte-black`, `gruvbox`, `catppuccin`, `nord`,
+`everforest`, `kanagawa`, `rose-pine`, `hackerman`, `afterglow`. For a true CRT
+look (glow, curvature, bitmap font) run `./run.sh` inside cool-retro-term; the
+font and glow come from the terminal, not the app.
+
+## Blocking a device off the internet (router)
+
+A local firewall only filters traffic through this computer. To cut a device off
+the **whole** network, FingTUI can drive the router's own web interface. Turn on
+**Block via router** in Settings -> Access control. It then:
+
+1. Detects the router brand from the gateway's vendor (override with
+   **Router brand**: `tp-link`, `xiaomi`, `tenda`, `d-link`).
+2. Tries the brand's default admin login first; if that fails it asks once for
+   the admin password and stores it locally (database is `0600`).
+3. Applies the block through the router — on Xiaomi/Redmi it removes only WAN
+   access, so the device stays visible but loses the internet.
+
+If the brand is unknown, the login fails, or the device has no real MAC yet, the
+action fails with a clear message instead of pretending.
+
+> **Status:** the login and block flows are reverse-engineered from community
+> clients, not vendor APIs, and are **validated only against a mock server**, not
+> live hardware. Xiaomi/Redmi and TP-Link are the most grounded; Tenda and
+> D-Link are scaffolds that likely need per-model endpoint tweaks in
+> `netalertz/routers.py`. Only use this on networks you own.
 
 ## Privileges & platform notes
 
@@ -241,7 +291,8 @@ high-contrast: `tokyo-night` (default), `matte-black`, `gruvbox`, `catppuccin`,
   (or root). Enable passwordless sudo for `iptables` or run as root; otherwise
   the block fails with a clear permission message. Discovery needs no root for
   nmap/ping/TCP probes; ARP/MAC quality improves with `nmap`/`arp-scan`.
-- **macOS** — blocking uses the `fingtu` `pfctl` anchor; `pfctl` requires root
+- **macOS** — blocking uses `pfctl` anchors and needs the line
+  `anchor "fingtu/*"` in `/etc/pf.conf`, otherwise the block is refused; `pfctl` requires root
   (run with `sudo` or configure sudoers). Discovery uses `nmap`/ARP/ping.
 - **Windows** — blocking uses `netsh advfirewall` rules named `fingtu-<mac>`
   and requires an Administrator terminal. Discovery uses `ping`, ARP cache
@@ -259,6 +310,7 @@ netalertz/
 ├── config.py           # paths, defaults, setting metadata
 ├── db.py               # SQLite schema, migrations and legacy backup
 ├── engine.py           # discovery pipeline, monitoring, alerts, tools, reports, scheduler
+├── lan_names.py        # mDNS and SSDP device names
 ├── scanner.py          # nmap / arp-scan / fping / ARP / TCP discovery backends
 ├── diagnostics.py      # ping, traceroute, DNS, TCP port scan, speed test
 ├── access.py           # cross-platform block/unblock firewall adapters
@@ -307,6 +359,7 @@ run `./run.sh`, which installs the pinned Textual version.
 
 ```bash
 python3 -m compileall -q netalertz
+.venv/bin/python -m unittest discover -s tests
 python3 -m netalertz --demo --no-scan
 ```
 

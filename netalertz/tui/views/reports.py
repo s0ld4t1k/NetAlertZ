@@ -9,10 +9,11 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, Static
 
 from ...engine import Engine
 from ...utils import human_bytes
+from ..widgets import PlainTable as DataTable
 from .base import BaseView, restore_table_cursor, table_cursor_key
 
 PREVIEW_LIMIT = 40000

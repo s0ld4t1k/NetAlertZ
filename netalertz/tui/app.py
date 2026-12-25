@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from rich.markup import escape
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -17,8 +16,9 @@ from ..config import VERSION, db_path
 from ..engine import Engine
 from ..utils import ago, human_bytes
 from .detail import DeviceDetailScreen
-from .themes import DEFAULT_THEME, THEMES, THEME_ORDER
+from .themes import DEFAULT_THEME, PaletteFilter, THEMES, THEME_ORDER
 from .views import VIEW_CLASSES, BaseView
+from .widgets import safe as escape
 from .widgets import FooterBar, NavItem, Sidebar, TopBar, clock_parts
 
 SEVERITY = {
@@ -100,23 +100,26 @@ class FingTUIApp(App):
         demo: bool = False,
     ) -> None:
         super().__init__()
+        self._palette = PaletteFilter()
         self.engine = Engine(database or db_path())
         self.allow_scan = bool(allow_scan)
         self.scan_on_start = scan_on_start
         self.demo = bool(demo)
         if self.demo:
-            self.engine.settings.set("demo_mode", True)
+            self.engine.settings.session["demo_mode"] = True
         if interval is not None:
-            try:
-                self.engine.settings.set("scan_interval", max(15, int(interval)))
-            except (TypeError, ValueError):
-                pass
+            self.engine.settings.session["scan_interval"] = max(15, int(interval))
         self.current_view = "dashboard"
         self._scanning_since: float | None = None
         self._closed = False
+        self._monitored_elsewhere = False
         # NB: App itself uses ``_resize_timer`` for layout reflow. Never reuse
         # that name here, or the screen stops resizing with the terminal.
         self._resize_refresh_timer = None
+
+    def get_line_filters(self):
+        """Repaint view colours before Textual's own filters run."""
+        return [self._palette, *super().get_line_filters()]
 
     # ------------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
@@ -136,6 +139,10 @@ class FingTUIApp(App):
         """Register themes, start timers and schedule the first scan."""
         for theme in THEMES.values():
             self.register_theme(theme)
+        # Panel titles sit in the border line, as in a tiling window manager.
+        for title in self.query(".panel > .panel-title:first-child").results(Static):
+            title.parent.border_title = title.content
+            title.display = False
         saved_theme = str(self.engine.settings.get("theme") or DEFAULT_THEME)
         self.apply_theme(saved_theme if saved_theme in THEME_ORDER else DEFAULT_THEME, persist=False)
 
@@ -146,19 +153,18 @@ class FingTUIApp(App):
         self.set_interval(5.0, self._tick_refresh)
 
         if self.allow_scan:
-            try:
-                self.engine.start_scheduler()
-            except Exception:
-                pass
+            self._monitored_elsewhere = not self.engine.start_scheduler()
+            if self._monitored_elsewhere:
+                self.notify("Another FingTUI instance is monitoring; showing its data")
             should_scan = (
                 self.scan_on_start
                 if self.scan_on_start is not None
                 else self.engine.settings.get_bool("auto_scan_on_start")
             )
-            if should_scan:
-                self.set_timer(1.6, self.start_scan)
+            if should_scan and not self._monitored_elsewhere:
+                self.set_timer(1.6, self._scan_on_launch)
 
-        if self.engine.settings.get_bool("api_enabled"):
+        if self.engine.settings.get_bool("api_enabled") and not self._monitored_elsewhere:
             try:
                 ok, message = self.engine.start_api()
                 if not ok:
@@ -396,8 +402,9 @@ class FingTUIApp(App):
 
     # -------------------------------------------------------------------- themes
     def apply_theme(self, name: str, persist: bool = True) -> None:
-        """Apply one of the bundled Omarchy-style terminal palettes."""
+        """Apply one of the bundled palettes."""
         theme = name if name in THEME_ORDER else DEFAULT_THEME
+        self._palette.theme = theme
         self.theme = theme
         if persist:
             try:
@@ -421,6 +428,11 @@ class FingTUIApp(App):
         self.notify(f"Theme · {new_theme}")
 
     # --------------------------------------------------------------------- scans
+    def _scan_on_launch(self) -> None:
+        """Scan at startup unless the scheduler already began."""
+        if not self.engine.scanning:
+            self.start_scan()
+
     def start_scan(self) -> None:
         """Start a background discovery scan."""
         if not self.allow_scan:
@@ -474,6 +486,7 @@ class FingTUIApp(App):
             if kind == "scan_start":
                 self._scanning_since = time.monotonic()
                 dirty_chrome = True
+                dirty_view = True
             elif kind in {"scan_done", "scan_error"}:
                 self._scanning_since = None
                 if kind == "scan_done":
@@ -489,6 +502,7 @@ class FingTUIApp(App):
                 dirty_view = True
             elif kind == "scan_progress":
                 dirty_chrome = True
+                dirty_view = True
             elif kind == "notification":
                 severity = SEVERITY.get(str(event.get("level") or ""), "information")
                 self.notify(str(event.get("content") or "New alert"), severity)
@@ -545,6 +559,8 @@ class FingTUIApp(App):
         """Show a toast, normalising invalid severities from callers."""
         if severity not in {"information", "warning", "error"}:
             severity = "information"
+        # Messages carry device names and user input: never parse them as markup.
+        kwargs.setdefault("markup", False)
         try:
             super().notify(str(message), severity=severity, **kwargs)  # type: ignore[arg-type]
         except Exception:

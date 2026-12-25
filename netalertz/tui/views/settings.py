@@ -5,17 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, DataTable, Input, Static
+from textual.widgets import Button, Input, Static
 
 from ...config import APP_NAME, SETTING_META, TAGLINE, VERSION, home, log_path
 from ...utils import human_bytes
 from ..modals import ConfirmModal, EditSettingModal
-from ..widgets import safe
+from ..widgets import PlainTable as DataTable, safe
 from .base import BaseView, restore_table_cursor, table_cursor_key
 
 VISIBLE_SETTINGS = [
@@ -45,6 +44,7 @@ class SettingsView(BaseView):
         super().__init__(engine)
         self._visible: list[tuple[str, dict[str, Any]]] = []
         self._selected: str | None = None
+        self._show_token = False
 
     def compose(self) -> ComposeResult:
         """Compose toolbar, settings table and runtime info panel."""
@@ -67,13 +67,14 @@ class SettingsView(BaseView):
                 with Horizontal(classes="api-actions"):
                     yield Button("Start", id="api-start", variant="primary")
                     yield Button("Stop", id="api-stop")
-                    yield Button("Token", id="api-token")
+                    yield Button("Show", id="api-show")
+                    yield Button("Rotate", id="api-token")
 
     def on_mount(self) -> None:
         """Define table columns."""
         table = self.query_one("#setting-table", DataTable)
         table.add_column("Group", width=14)
-        table.add_column("Setting", width=20)
+        table.add_column("Setting", width=27)
         table.add_column("Value", width=None)
         super().on_mount()
 
@@ -235,7 +236,7 @@ class SettingsView(BaseView):
         token = str(api.get("token") or "")
         masked = ""
         if token:
-            masked = f"{token[:4]}…{token[-4:]}" if len(token) > 10 else "set"
+            masked = token if self._show_token else f"{token[:4]}…{token[-4:]}" if len(token) > 10 else "set"
         lines = [
             f"[dim]state[/] {'[bold #9ece6a]● running[/]' if running else '[dim]○ stopped[/]'}"
             f"   [dim]enabled[/] {'yes' if api.get('enabled') else 'no'}",
@@ -284,6 +285,7 @@ class SettingsView(BaseView):
             "setting-reset": self.action_reset,
             "api-start": self.action_api_start,
             "api-stop": self.action_api_stop,
+            "api-show": self.action_api_show,
             "api-token": self.action_api_token,
         }.get(event.button.id or "")
         if handler:
@@ -386,13 +388,24 @@ class SettingsView(BaseView):
         self.refresh_data()
         self.refresh_chrome()
 
+    def action_api_show(self) -> None:
+        """Reveal or hide the API token; revealing also copies it."""
+        token = str(self.engine.api_status().get("token") or "")
+        if not token:
+            self.notify("Start the API to generate a token", "warning")
+            return
+        self._show_token = not self._show_token
+        if self._show_token:
+            self.app.copy_to_clipboard(token)
+        self._render_api()
+
     def action_api_token(self) -> None:
         """Rotate the bearer token used by the local API and MCP."""
         try:
-            token = self.engine.rotate_api_token()
+            self.engine.rotate_api_token()
         except Exception as exc:
             self.notify(f"Token rotation failed: {exc}", "error")
             return
         self._render_api()
         self.refresh_data()
-        self.notify(f"API token rotated · {token[:6]}…", "warning")
+        self.notify(f"API token rotated · press Show to see it", "warning")

@@ -65,7 +65,9 @@ Endpoints include /api/status, /api/devices, /api/alerts, /api/scan and /mcp
 (JSON-RPC tools for status, devices, alerts, scan, block, report, etc.).
 
 [b]Privileges & demo mode[/b]
-Blocking uses the OS firewall where supported and reports errors honestly when
+Blocking uses the OS firewall (traffic with this computer only). Turn on
+[#7aa2f7]Block via router[/] in Settings to cut a device off the whole internet via
+the router (TP-Link / Xiaomi-Redmi / Tenda / D-Link; see the README caveats). It reports errors honestly when
 unprivileged or unsupported. In demo mode (or with --demo) block actions are
 simulated and never touch the host firewall. Diagnostics need ping/traceroute
 or fall back to pure-Python TCP connect scans.
@@ -79,8 +81,9 @@ No telemetry leaves your machine unless you configure webhook/Telegram/SMTP.
 
 [b]Command line[/]
 [dim]$[/] netalertz                 start with the saved database
-[dim]$[/] netalertz --demo          seed and open a demo network
+[dim]$[/] netalertz --demo          open a demo network (separate database)
 [dim]$[/] netalertz --reset-demo    wipe and reload the demo dataset
+[dim]$[/] netalertz --headless      monitor in the background without the TUI
 [dim]$[/] netalertz --scan          scan immediately after launch
 [dim]$[/] netalertz --no-scan       never scan automatically
 [dim]$[/] netalertz --db PATH       use a specific database file

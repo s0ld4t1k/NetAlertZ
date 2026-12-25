@@ -10,9 +10,11 @@ from __future__ import annotations
 import csv
 import html
 import json
-import platform
+import logging
+import os
 import queue
 import secrets
+import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta
@@ -32,10 +34,12 @@ from .config import (
 )
 from .db import Database
 from .notifications import Notifier
+from . import routers
 from .scanner import (
-    CAMERA_KEYWORDS,
-    CAMERA_VENDORS,
+    DISCOVERY_PORTS,
+    EXTRA_HIGH_PORTS,
     Scanner,
+    camera_evidence,
     risk_from_ports,
     valid_network,
 )
@@ -52,6 +56,15 @@ from .utils import (
     primary_network,
 )
 
+log = logging.getLogger(__name__)
+
+# Phones sleep through a scan or two; do not call that a departure.
+OFFLINE_AFTER_MISSES = 3
+# More than this many joins/departures in one scan become a single alert.
+MAX_SINGLE_ALERTS = 3
+# Ports a routine scan checks; others were found by a deeper scan and are kept.
+ROUTINE_PORTS = set(DISCOVERY_PORTS)
+
 DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 DAY_LABELS = {
     "mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu",
@@ -62,6 +75,7 @@ DEVICE_TYPES = [
     "printer", "console", "speaker", "iot", "smart-home", "nas", "server",
     "wearable", "network", "unknown",
 ]
+PLACEHOLDER_MAC = "02:00:00:"  # devices added by hand without a MAC
 SCHEDULE_ACTIONS = ["pause", "block", "unblock", "notify"]
 EDITABLE_DEVICE_FIELDS = {
     "name", "owner", "group_name", "notes", "device_type", "icon",
@@ -103,6 +117,18 @@ def _json_text(value: Any) -> str:
         return "[]"
 
 
+def _merge_ports(
+    device: dict[str, Any], found: dict[Any, str], checked: set[int]
+) -> tuple[list[int], dict[str, str]]:
+    """Replace the ports that were checked and keep the ones that were not."""
+    ports, services = device.get("open_ports"), device.get("services")
+    ports = ports if isinstance(ports, list) else _loads(ports, [])
+    services = services if isinstance(services, dict) else _loads(services, {})
+    merged = {str(p): str(services.get(str(p), "open")) for p in ports if int(p) not in checked}
+    merged.update({str(p): str(name) for p, name in found.items()})
+    return sorted(int(p) for p in merged), merged
+
+
 def _parse_hhmm(value: str) -> int | None:
     try:
         hour, minute = str(value or "").strip().split(":", 1)
@@ -138,7 +164,7 @@ class Engine:
         self.scanner = Scanner(self.settings)
         self.notifier = Notifier(self)
         self.access = AccessControl(self)
-        self._events: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._events: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=5000)
         self._scan_lock = threading.Lock()
         self._scanning = False
         self.scan_progress = ""
@@ -147,6 +173,9 @@ class Engine:
         self._scheduler_stop = threading.Event()
         self._scheduler_thread: threading.Thread | None = None
         self._schedule_state: dict[int, bool] = {}
+        self._schedule_applied: dict[int, set[int]] = {}
+        self._scheduler_lock_file: Any = None
+        self._router_cache: Any = None
         self._link_state: dict[str, bool | None] = {"internet": None, "gateway": None}
         self._ensure_default_network()
 
@@ -342,7 +371,7 @@ class Engine:
             try:
                 self.db.x(f"DELETE FROM {table} WHERE network_id=?", (network_id,))
             except Exception:
-                pass
+                log.warning("ignored error", exc_info=True)
         self.db.x(
             "DELETE FROM presence_sessions WHERE device_id NOT IN (SELECT id FROM devices)"
         )
@@ -556,6 +585,10 @@ class Engine:
                 updates[key] = text[:160] if key == "notes" else text[:80]
         if not updates:
             return True, "No changes"
+        # Remember what the user changed so scans stop overwriting it.
+        custom = set(str(device.get("custom_fields") or "").split(",")) - {""}
+        custom |= {key for key in ("name", "device_type", "icon") if key in updates and updates[key] != device.get(key)}
+        updates["custom_fields"] = ",".join(sorted(custom))
         assignments = ", ".join(f"{key}=?" for key in updates)
         self.db.x(f"UPDATE devices SET {assignments} WHERE id=?", (*updates.values(), device["id"]))
         self.emit("devices_changed", device_id=device["id"])
@@ -602,12 +635,12 @@ class Engine:
                 seed = ":".join(seed[i:i + 2] for i in range(0, 6, 2))
             if not seed:
                 return False, "Invalid IP address", 0
-            candidate = f"02:00:00:{seed}"
+            candidate = f"{PLACEHOLDER_MAC}{seed}".lower()
             while self.db.one(
                 "SELECT id FROM devices WHERE network_id=? AND mac=?", (net_id, candidate)
             ):
                 extra = secrets.token_hex(3).upper()
-                candidate = "02:00:00:" + ":".join(extra[i:i + 2] for i in range(0, 6, 2))
+                candidate = (PLACEHOLDER_MAC + ":".join(extra[i:i + 2] for i in range(0, 6, 2))).lower()
             mac = candidate
         device_type = str(device_type or "unknown").strip().lower()
         if device_type not in DEVICE_TYPES:
@@ -625,13 +658,13 @@ class Engine:
                 "INSERT INTO devices(network_id, mac, ip, hostname, name, vendor, brand, model, "
                 "os_name, device_type, icon, first_seen, last_seen, status, is_new, is_favorite, "
                 "is_blocked, block_source, is_authorized, is_archived, owner, group_name, notes, "
-                "open_ports, services, risk_score, risk_level, last_scan_id) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "open_ports, services, risk_score, risk_level, last_scan_id, custom_fields) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     net_id, mac, ip, "", name[:80], "", "", "", "", device_type,
                     icon_default, stamp, stamp, "offline", 1, 0, 0, "", 1, 0,
                     str(owner or "Unassigned")[:80], "", str(notes or "")[:160],
-                    "[]", "{}", 0, "low", None,
+                    "[]", "{}", 0, "low", None, "name" if device_type == "unknown" else "device_type,icon,name",
                 ),
             )
         except Exception as exc:
@@ -653,7 +686,7 @@ class Engine:
             try:
                 self.access.unblock(device)
             except Exception:
-                pass
+                log.warning("ignored error", exc_info=True)
         self.db.x("DELETE FROM presence_sessions WHERE device_id=?", (device["id"],))
         self.db.x("DELETE FROM schedules WHERE device_id=?", (device["id"],))
         self.db.x("DELETE FROM devices WHERE id=?", (device["id"],))
@@ -671,10 +704,8 @@ class Engine:
         result = diagnostics.port_scan(ip, mode=mode)
         open_ports = result.get("open_ports") or {}
         if open_ports:
-            ports = sorted({int(p) for p in device.get("open_ports", []) if str(p).isdigit()} | {int(p) for p in open_ports})
-            services = dict(device.get("services") or {})
-            for port, service in open_ports.items():
-                services[str(port)] = service
+            checked = set(EXTRA_HIGH_PORTS if mode == "advanced" else diagnostics.BASIC_PORTS)
+            ports, services = _merge_ports(device, open_ports, checked)
             score, level = risk_from_ports({int(p): services.get(str(p), "open") for p in ports})
             self.db.x(
                 "UPDATE devices SET open_ports=?, services=?, risk_score=?, risk_level=? WHERE id=?",
@@ -721,6 +752,7 @@ class Engine:
         title: str,
         detail: str = "",
     ) -> int:
+        log.info("%s: %s %s", kind, title, detail)
         event_id = self.db.x(
             "INSERT INTO events(network_id, device_id, kind, severity, title, detail, created_at, read) "
             "VALUES (?,?,?,?,?,?,?,0)",
@@ -861,6 +893,41 @@ class Engine:
         self.emit("alerts_changed")
 
     # ----------------------------------------------------------------- scanning
+    def import_legacy(self, path: Path) -> int:
+        """Copy devices from a NetAlertZ 1.x database, which is left untouched."""
+        network = self.active_network()
+        if network is None:
+            return 0
+        source = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        source.row_factory = sqlite3.Row
+        try:
+            rows = [dict(row) for row in source.execute("SELECT * FROM devices")]
+        finally:
+            source.close()
+        count = 0
+        for row in rows:
+            mac = normalize_mac(row.get("mac"))
+            if not mac:
+                continue
+            kind = str(row.get("type") or "").strip().lower()
+            kind = kind if kind in DEVICE_TYPES else "unknown"
+            custom = [key for key, keep in (
+                ("device_type", kind != "unknown"), ("name", row.get("name_source") not in (None, "", "auto")),
+            ) if keep]
+            count += self.db.executemany(
+                "INSERT OR IGNORE INTO devices(network_id, mac, ip, name, vendor, model, device_type, "
+                "first_seen, last_seen, is_favorite, is_archived, owner, group_name, notes, custom_fields) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [(
+                    network["id"], mac, row.get("ip") or "", row.get("name") or mac, row.get("vendor") or "",
+                    row.get("model") or "", kind, row.get("first_seen") or "", row.get("last_seen") or "",
+                    int(row.get("favorite") or 0), int(row.get("archived") or 0), row.get("owner") or "Unassigned",
+                    row.get("group_name") or "", row.get("comments") or "", ",".join(custom),
+                )],
+            )
+        self._add_event(network["id"], None, "action", "info", f"Imported {count} device(s) from NetAlertZ 1.x", str(path))
+        return count
+
     @property
     def scanning(self) -> bool:
         """Whether a discovery scan is currently running."""
@@ -893,7 +960,10 @@ class Engine:
         net_id = int(network["id"])
         existing_rows = self.db.q("SELECT * FROM devices WHERE network_id=?", (net_id,))
         existing = {str(row["mac"]): row for row in existing_rows}
-        known = {str(row["mac"]) for row in existing_rows}
+        first_scan = not any(row["last_scan_id"] for row in existing_rows)
+        checked_ports = ROUTINE_PORTS if self.settings.get_bool("probe_ports", True) else set()
+        joined: list[tuple[int, str, str]] = []
+        left: list[tuple[int, str, str]] = []
         seen: set[str] = set()
         new_count = 0
         online_count = 0
@@ -920,6 +990,11 @@ class Engine:
             risk_score = int(record.get("risk_score") or 0)
             risk_level = str(record.get("risk_level") or "low")
             row = existing.get(mac)
+            if row is None and ip:
+                row = self._adopt(existing, seen, mac, ip)
+                mac = str(row["mac"]) if row else mac
+                if mac in seen:
+                    continue
             seen.add(mac)
             online_count += 1
             if row is None:
@@ -956,13 +1031,12 @@ class Engine:
                     f"{ip} · {mac}" + (f" · {data['vendor']}" if data["vendor"] else ""),
                 )
                 if alert_new:
-                    contains_alert = self._add_alert(
-                        net_id, device_id, "new_device", "warning",
-                        f"New device joined: {data['name']}",
+                    joined.append((
+                        device_id, data["name"],
                         f"{ip} · {mac} · {data['vendor'] or 'unknown vendor'} appeared on {network.get('name', 'the network')}.",
-                    )
-                    alerts_fired += 1
-                if auto_block:
+                    ))
+                # The first scan is the baseline: blocking it would block the whole home.
+                if auto_block and not first_scan and not record.get("is_gateway") and not record.get("is_local"):
                     result = self.block_device(device_id, source="auto")
                     if not result.get("ok"):
                         self._add_event(
@@ -977,11 +1051,16 @@ class Engine:
             # Preserve a user-assigned name; update when the current one is generic.
             old_name = str(row.get("name") or "")
             new_name = str(record.get("name") or old_name)
-            keep_name = old_name and not old_name.startswith("Unknown device") and not old_name.startswith("ip:")
+            custom = str(row.get("custom_fields") or "").split(",")
+            keep_name = "name" in custom or old_name and not old_name.startswith("Unknown device") and not old_name.startswith("ip:")
             name = old_name if keep_name else (new_name or old_name or "Unknown device")
+            found_type = str(record.get("device_type") or "unknown")
+            keep_type = "device_type" in custom or found_type == "unknown"
+            port_list, services = _merge_ports(row, services, checked_ports)
+            risk_score, risk_level = risk_from_ports({port: "" for port in port_list})
             self.db.x(
                 "UPDATE devices SET ip=?, hostname=?, name=?, vendor=?, brand=?, model=?, os_name=?, "
-                "device_type=?, icon=?, last_seen=?, status='online', is_new=0, open_ports=?, services=?, "
+                "device_type=?, icon=?, last_seen=?, status='online', is_new=0, missed_scans=0, open_ports=?, services=?, "
                 "risk_score=?, risk_level=?, last_scan_id=? WHERE id=?",
                 (
                     ip, str(record.get("hostname") or row.get("hostname") or "")[:120], name[:80],
@@ -989,18 +1068,20 @@ class Engine:
                     str(record.get("brand") or row.get("brand") or "")[:80],
                     str(record.get("model") or row.get("model") or "")[:80],
                     str(record.get("os_name") or row.get("os_name") or "")[:80],
-                    str(record.get("device_type") or row.get("device_type") or "unknown"),
-                    str(record.get("icon") or row.get("icon") or "▪"),
+                    str(row.get("device_type") or "unknown") if keep_type else found_type,
+                    str(row.get("icon") or "▪") if keep_type or "icon" in custom else str(record.get("icon") or "▪"),
                     stamp, _json_text(port_list), _json_text(services),
                     risk_score, risk_level, scan_id, device_id,
                 ),
             )
+            if int(row.get("is_blocked") or 0) and ip and ip != str(row.get("ip") or ""):
+                self._move_block(device_id)
             if old_status != "online":
                 self._add_event(
                     net_id, device_id, "online", "info",
                     f"{name} is online", f"{ip} · {mac}",
                 )
-                if alert_online and mac in known:
+                if alert_online:
                     self._add_alert(
                         net_id, device_id, "device_online", "info",
                         f"{name} is back online", f"{ip} · {mac} reconnected.",
@@ -1032,25 +1113,82 @@ class Engine:
             if int(row.get("is_archived") or 0):
                 continue
             device_id = int(row["id"])
+            missed = int(row.get("missed_scans") or 0) + 1
+            if missed < OFFLINE_AFTER_MISSES:
+                self.db.x("UPDATE devices SET missed_scans=? WHERE id=?", (missed, device_id))
+                continue
             name = str(row.get("name") or mac)
             self.db.x(
-                "UPDATE devices SET status='offline', is_new=0 WHERE id=?",
+                "UPDATE devices SET status='offline', is_new=0, missed_scans=0 WHERE id=?",
                 (device_id,),
             )
-            self._close_presence(device_id, stamp)
+            self._close_presence(device_id, str(row.get("last_seen") or stamp))
             self._add_event(
                 net_id, device_id, "offline", "warn",
                 f"{name} went offline", f"{row.get('ip') or '—'} · {mac}",
             )
-            if alert_offline and mac in known:
-                self._add_alert(
-                    net_id, device_id, "device_offline", "warning",
-                    f"{name} went offline",
+            if alert_offline:
+                left.append((
+                    device_id, name,
                     f"{row.get('ip') or '—'} · {mac} is no longer responding on {network.get('name', 'the network')}.",
-                )
-                alerts_fired += 1
+                ))
 
+        alerts_fired += self._alert_batch(
+            net_id, joined, "new_device", "New device joined", "new devices joined", summary=first_scan,
+        )
+        alerts_fired += self._alert_batch(
+            net_id, left, "device_offline", "Device went offline", "devices went offline",
+        )
         return {"found": len(records), "new": new_count, "online": online_count, "alerts": alerts_fired}
+
+    def _alert_batch(
+        self, net_id: int, items: list[tuple[int, str, str]], kind: str,
+        single: str, plural: str, summary: bool = False,
+    ) -> int:
+        """Alert per device, or once for all of them when there are many."""
+        if len(items) > (0 if summary else MAX_SINGLE_ALERTS):
+            names = ", ".join(name for _, name, _ in items)
+            title = f"Network baseline: {len(items)} device(s) found" if summary else f"{len(items)} {plural}"
+            self._add_alert(net_id, None, kind, "info" if summary else "warning", title, names)
+            return 1
+        for device_id, name, detail in items:
+            self._add_alert(net_id, device_id, kind, "warning", f"{single}: {name}", detail)
+        return len(items)
+
+    def _adopt(
+        self, existing: dict[str, dict[str, Any]], seen: set[str], mac: str, ip: str
+    ) -> dict[str, Any] | None:
+        """Match a record to a known device by IP when one side has no real MAC."""
+        def is_fake(value: str) -> bool:
+            return value.lower().startswith((PLACEHOLDER_MAC, "ip:"))
+
+        for old_mac, row in list(existing.items()):
+            if row.get("ip") != ip or old_mac in seen:
+                continue
+            if is_fake(mac):
+                return row  # ARP gave no MAC this time; keep the known one
+            if is_fake(old_mac):
+                self.db.x("UPDATE devices SET mac=? WHERE id=?", (mac, row["id"]))
+                self.db.x("UPDATE OR REPLACE block_rules SET mac=? WHERE mac=?", (mac, old_mac))
+                del existing[old_mac]
+                row["mac"] = mac
+                existing[mac] = row
+                return row
+        return None
+
+    def _move_block(self, device_id: int) -> None:
+        """Firewall rules match an IP: follow the device to its new address."""
+        device = self.get_device(device_id) or {}
+        result = self.access.unblock(device)  # removes the rule stored for the old IP
+        if result.get("ok"):
+            result = self.access.block(device, source=str(device.get("block_source") or "manual"))
+            if not result.get("ok"):
+                self.db.x("UPDATE devices SET is_blocked=0, block_source='' WHERE id=?", (device_id,))
+        self._add_event(
+            device.get("network_id"), device_id, "blocked" if result.get("ok") else "block_failed",
+            "info" if result.get("ok") else "warn",
+            f"Address changed for blocked device {device.get('name')}", str(result.get("message") or ""),
+        )
 
     def _close_presence(self, device_id: int, stamp: str) -> None:
         """Close the open presence session for a device and compute minutes."""
@@ -1108,10 +1246,6 @@ class Engine:
                 ),
             )
             self.db.x("UPDATE networks SET last_scan_at=? WHERE id=?", (finished, net_id))
-            self.db.x(
-                "UPDATE networks SET last_scan_at=? WHERE id=?",
-                (finished, net_id),
-            )
             result = {
                 "ok": True,
                 "scan_id": scan_id,
@@ -1129,6 +1263,7 @@ class Engine:
         except Exception as exc:
             duration_ms = int((time.monotonic() - started_clock) * 1000)
             message = str(exc) or exc.__class__.__name__
+            log.exception("scan failed")
             self.db.x(
                 "UPDATE scans SET finished_at=?, duration_ms=?, status='error', message=? WHERE id=?",
                 (now_str(), duration_ms, message[:500], scan_id),
@@ -1226,6 +1361,81 @@ class Engine:
         result = dict(result)
         result["device"] = self.get_device(device["id"])
         return result
+
+    # ------------------------------------------------------------- router block
+    def _gateway_device(self) -> dict[str, Any] | None:
+        """The device row for the gateway, used to detect the router brand."""
+        gateway = str((self.active_network() or {}).get("gateway") or "")
+        row = self.db.one("SELECT * FROM devices WHERE ip=? ORDER BY id LIMIT 1", (gateway,)) if gateway else None
+        return row or self.db.one("SELECT * FROM devices WHERE device_type='router' ORDER BY id LIMIT 1")
+
+    def _router_target(self) -> tuple[str, str | None]:
+        """Return the (host, brand) to control, from settings or auto-detection."""
+        host = str(self.settings.get("router_host") or "").strip()
+        if not host:
+            host = str((self.active_network() or {}).get("gateway") or "") or default_gateway()[0]
+        brand = str(self.settings.get("router_brand") or "").strip().lower() or None
+        if not brand:
+            gateway = self._gateway_device() or {}
+            brand = routers.detect_brand(
+                gateway.get("vendor"), gateway.get("hostname"), gateway.get("model"), gateway.get("name"),
+            )
+        return host, brand
+
+    def _router_login(self, host: str, brand: str) -> routers.RouterBlocker:
+        """Log in to the router, reusing a recent session for bursts of changes."""
+        cache = self._router_cache
+        if cache and cache[0] == (host, brand) and (time.monotonic() - cache[1]) < 20:
+            return cache[2]
+        blocker = routers.connect(
+            host, brand,
+            password=str(self.settings.get("router_password") or ""),
+            username=str(self.settings.get("router_username") or "admin"),
+        )
+        self._router_cache = ((host, brand), time.monotonic(), blocker)
+        return blocker
+
+    def router_result(self, device: dict[str, Any], action: str, source: str) -> dict[str, Any] | None:
+        """Apply block/unblock on the router. None means 'not my job, use the OS adapter'."""
+        if not self.settings.get_bool("router_block"):
+            return None
+        gateway = str((self.active_network() or {}).get("gateway") or "")
+        ip = str(device.get("ip") or "")
+        is_router = (
+            device.get("is_gateway") or device.get("is_local")
+            or str(device.get("device_type") or "") == "router"
+            or (ip and ip in {gateway, diagnostics.local_ip_for()})
+        )
+        if is_router:
+            return None  # never lock the router or this machine out through itself
+        mac = normalize_mac(device.get("mac")) or str(device.get("mac") or "")
+        host, brand = self._router_target()
+        backend = f"router:{brand}" if brand else "router"
+        if not mac or mac.lower().startswith((PLACEHOLDER_MAC, "ip:")):
+            return {"ok": False, "message": "Router blocking needs the device's real MAC; wait for a scan.",
+                    "backend": backend, "simulated": False}
+        if brand is None:
+            return {"ok": False, "backend": "router", "simulated": False, "unsupported": True,
+                    "message": "Router brand not recognised; set it in Settings → Access control."}
+        try:
+            getattr(self._router_login(host, brand), action)(mac)
+        except routers.RouterAuthError:
+            self._router_cache = None
+            return {"ok": False, "needs_password": True, "brand": brand, "backend": backend, "simulated": False,
+                    "message": f"The {brand} router needs its admin password — enter it to continue."}
+        except routers.RouterError as exc:
+            self._router_cache = None
+            log.warning("router %s failed: %s", action, exc)
+            return {"ok": False, "backend": backend, "simulated": False,
+                    "message": f"Could not reach the {brand} router at {host}: {exc}"}
+        name = device.get("name") or mac
+        if action == "block":
+            self.access._record_rule(mac, str(device.get("ip") or ""), backend, source)
+            return {"ok": True, "backend": backend, "simulated": False,
+                    "message": f"{name} blocked on the {brand} router — no internet access."}
+        self.access._delete_rule(mac)
+        return {"ok": True, "backend": backend, "simulated": False,
+                "message": f"{name} unblocked on the {brand} router."}
 
     def block_rules(self) -> list[dict[str, Any]]:
         """Installed firewall rules tracked in the database."""
@@ -1510,77 +1720,82 @@ class Engine:
             return False, "Schedule not found"
         self.db.x("DELETE FROM schedules WHERE id=?", (int(schedule_id),))
         self._schedule_state.pop(int(schedule_id), None)
+        self._schedule_applied.pop(int(schedule_id), None)
+        self._release_schedule_blocks(self.schedules(), diagnostics.local_ip_for())
         self.emit("schedules_changed")
         return True, "Schedule deleted"
 
+    def _schedule_targets(self, row: dict[str, Any], own_ip: str) -> set[int]:
+        """Device ids a schedule acts on; ``device_id=0`` means the whole network."""
+        device_id = int(row.get("device_id") or 0)
+        if device_id:
+            return {device_id}
+        net = self.get_network(row["network_id"]) or {}
+        # Blocking the router or this computer would cut FingTUI itself off.
+        spared = {"", own_ip, str(net.get("gateway") or "")}
+        return {
+            int(device["id"]) for device in self.db.q(
+                "SELECT id, ip FROM devices WHERE network_id=? AND is_archived=0 AND device_type!='router'",
+                (row["network_id"],),
+            ) if device["ip"] not in spared
+        }
+
+    def _release_schedule_blocks(self, rows: list[dict[str, Any]], own_ip: str) -> None:
+        """Unblock devices whose schedule ended, was disabled or was deleted.
+
+        Derived from the database on every pass, so a restart cannot strand a block.
+        """
+        wanted: set[int] = set()
+        for row in rows:
+            if row.get("active_now") and row.get("action") in {"pause", "block"}:
+                wanted |= self._schedule_targets(row, own_ip)
+        for device in self.db.q("SELECT id FROM devices WHERE is_blocked=1 AND block_source='schedule'"):
+            if int(device["id"]) not in wanted:
+                self.unblock_device(int(device["id"]))
+
     def _enforce_schedules(self) -> None:
         """Apply block/unblock/notify transitions for time-window schedules."""
-        try:
-            rows = self.schedules()
-        except Exception:
-            return
+        rows = self.schedules()
+        own_ip = diagnostics.local_ip_for()
         for row in rows:
             schedule_id = int(row["id"])
-            active = self._schedule_in_window(row)
-            previous = self._schedule_state.get(schedule_id)
-            if previous is None:
-                # A schedule that is already active at startup still applies once.
-                if active and row.get("action") in {"pause", "block", "unblock", "notify"}:
-                    previous = False
-                else:
-                    self._schedule_state[schedule_id] = active
-                    continue
-            if active == previous:
-                continue
-            self._schedule_state[schedule_id] = active
+            active = bool(row.get("active_now"))
             action = str(row.get("action") or "pause")
-            action_label = {"pause": "Internet paused", "block": "Device blocked",
-                            "unblock": "Device unblocked", "notify": "Window started"}.get(action, action)
-            target = row.get("target") or "All devices"
-            device_id = int(row.get("device_id") or 0)
-            message = ""
-            ok = True
-            if device_id:
-                device = self.get_device(device_id)
-                if device is None:
-                    continue
-                if active:
-                    if action in {"pause", "block"}:
-                        result = self.block_device(device_id, source="schedule")
-                        ok = bool(result.get("ok"))
-                        message = str(result.get("message") or "")
-                    elif action == "unblock":
+            started = active and not self._schedule_state.get(schedule_id, False)
+            ended = not active and self._schedule_state.get(schedule_id, False)
+            self._schedule_state[schedule_id] = active
+            # Each device is handled once per window, so a manual change sticks
+            # while devices that join later are still covered.
+            applied = self._schedule_applied.setdefault(schedule_id, set())
+            if not active:
+                applied.clear()
+            failures: list[str] = []
+            if active and action != "notify":
+                for device_id in self._schedule_targets(row, own_ip) - applied:
+                    applied.add(device_id)
+                    if action == "unblock":
                         result = self.unblock_device(device_id)
-                        ok = bool(result.get("ok"))
-                        message = str(result.get("message") or "")
-                    elif action == "notify":
-                        message = f"{row.get('name')} started for {target}"
-                else:
-                    if action in {"pause", "block"}:
-                        if device.get("block_source") == "schedule" and int(device.get("is_blocked") or 0):
-                            result = self.unblock_device(device_id)
-                            ok = bool(result.get("ok"))
-                            message = str(result.get("message") or "")
-                        else:
-                            message = "Window ended; rule was changed manually"
-                    elif action == "unblock":
-                        message = f"Window ended: {row.get('name')}"
-                    elif action == "notify":
-                        message = f"{row.get('name')} ended for {target}"
-            else:
-                message = f"{row.get('name')}: {action_label} window {'active' if active else 'ended'} for all devices"
-            title = f"Schedule {'started' if active else 'ended'}: {row.get('name')}"
+                    else:
+                        result = self.block_device(device_id, source="schedule")
+                    if not result.get("ok"):
+                        failures.append(str(result.get("message") or "failed"))
+            if not (started or ended or failures):
+                continue
+            title = f"Schedule {'ended' if ended else 'started'}: {row.get('name')}"
+            message = f"{action.title()} · {row.get('target')}"
+            if failures:
+                message += f" · {len(failures)} failed: {failures[0]}"
+            device_id = int(row.get("device_id") or 0) or None
             self._add_event(
-                row.get("network_id"), device_id if device_id else None,
-                "schedule", "info" if ok else "warn", title, message[:500],
+                row.get("network_id"), device_id, "schedule", "warn" if failures else "info", title, message,
             )
             if active or action == "notify":
                 self._add_alert(
-                    row.get("network_id"), device_id if device_id else None,
-                    "schedule", "info" if ok else "warning", title, message[:500],
-                    notify=False,
+                    row.get("network_id"), device_id, "schedule",
+                    "warning" if failures else "info", title, message, notify=action == "notify",
                 )
             self.emit("devices_changed", schedule_id=schedule_id)
+        self._release_schedule_blocks(rows, own_ip)
 
     # ------------------------------------------------------------- speed tests
     def speed_tests(self, limit: int = 20, network_id: int | None = None) -> list[dict[str, Any]]:
@@ -1693,7 +1908,7 @@ class Engine:
         gateway = str(network.get("gateway") or "").strip()
         if not gateway:
             try:
-                gateway = str(default_gateway() or "")
+                gateway = default_gateway()[0]
             except Exception:
                 gateway = ""
         self.emit("audit_start", network_id=net_id, trigger=trigger)
@@ -1849,17 +2064,9 @@ class Engine:
         )
         if str(device.get("device_type") or "") == "camera":
             return True, "device type identified as camera"
-        for vendor in CAMERA_VENDORS:
-            if vendor.lower() in blob:
-                return True, f"vendor/brand matches {vendor}"
-        tokens = [str(token) for token in CAMERA_KEYWORDS]
-        words = set(blob.replace("-", " ").replace("_", " ").replace(".", " ").split())
-        for keyword in tokens:
-            if len(keyword) <= 3:
-                if keyword in words:
-                    return True, f"name contains '{keyword}'"
-            elif keyword in blob:
-                return True, f"name/description matches '{keyword}'"
+        evidence = camera_evidence(blob)
+        if evidence:
+            return True, f"name or vendor matches '{evidence}'"
         services = device.get("services") or {}
         open_ports = {str(p) for p in (device.get("open_ports") or [])}
         if "554" in open_ports or any("rtsp" in str(v).lower() for v in services.values()):
@@ -2610,7 +2817,7 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
                 (now_str(), str(method or "")[:10].upper(), str(path or "")[:200], int(status or 0)),
             )
         except Exception:
-            pass
+            log.warning("ignored error", exc_info=True)
 
     def api_requests(self, limit: int = 40) -> list[dict[str, Any]]:
         """Recent local API requests, newest first."""
@@ -2657,16 +2864,19 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
             return ok, message
 
     def stop_api(self) -> tuple[bool, str]:
-        """Stop the local API/MCP server."""
-        with self._api_lock:
-            server = self._api
-            self._api = None
-        if server is not None:
-            server.stop()
+        """Stop the local API/MCP server and keep it off."""
+        self._shutdown_api()
         self.settings.set("api_enabled", False)
         self.emit("settings_changed", key="api_enabled")
         self.emit("api_changed", running=False)
         return True, "API stopped"
+
+    def _shutdown_api(self) -> None:
+        """Stop serving without changing the saved preference."""
+        with self._api_lock:
+            server, self._api = self._api, None
+        if server is not None:
+            server.stop()
 
     def rotate_api_token(self) -> str:
         """Generate a fresh API token."""
@@ -2679,12 +2889,35 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
         """Start the periodic monitor/automation loop in a daemon thread."""
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
             return False
+        if not self._acquire_scheduler_lock():
+            return False
         self._scheduler_stop.clear()
         self._scheduler_thread = threading.Thread(
             target=self._scheduler_loop, name="fingtu-scheduler", daemon=True,
         )
         self._scheduler_thread.start()
         self.emit("scheduler_started")
+        return True
+
+    def _acquire_scheduler_lock(self) -> bool:
+        """Allow one scheduler per database (the TUI or a headless monitor)."""
+        if self._scheduler_lock_file is not None:
+            return True
+        handle = open(f"{self.db.path}.lock", "a+")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        self._scheduler_lock_file = handle
         return True
 
     def stop_scheduler(self, timeout: float = 3.0) -> None:
@@ -2694,12 +2927,16 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=timeout)
         self._scheduler_thread = None
+        if self._scheduler_lock_file is not None:
+            self._scheduler_lock_file.close()  # releases the lock
+            self._scheduler_lock_file = None
 
     def _scheduler_loop(self) -> None:
         while not self._scheduler_stop.is_set():
             try:
                 self._scheduler_tick()
             except Exception as exc:
+                log.exception("scheduler tick failed")
                 self.emit("scheduler_error", message=str(exc)[:300])
             self._scheduler_stop.wait(10.0)
 
@@ -2732,10 +2969,11 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
             else:
                 targets = [n for n in nets if int(n.get("is_active") or 0)][:1]
             for net in targets:
-                last_scan = parse_ts(net.get("last_scan_at"))
-                if last_scan is None:
-                    continue
-                if (now_dt - last_scan).total_seconds() < interval:
+                # Failed attempts count too, otherwise they repeat on every tick.
+                last_scan = parse_ts(self.db.scalar(
+                    "SELECT MAX(started_at) FROM scans WHERE network_id=?", (net["id"],),
+                ) or net.get("last_scan_at"))
+                if last_scan and (now_dt - last_scan).total_seconds() < interval:
                     continue
                 if self.scanning:
                     break
@@ -2749,7 +2987,7 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
         if audit_interval > 0 and net_id is not None:
             latest = self.security_audits(limit=1, network_id=net_id)
             last_ts = parse_ts(latest[0].get("started_at")) if latest else None
-            if last_ts is not None and (now_dt - last_ts).total_seconds() >= audit_interval:
+            if last_ts is None or (now_dt - last_ts).total_seconds() >= audit_interval:
                 audit = self.run_security_audit(network_id=net_id, trigger="schedule")
                 result["audit"] = bool(audit.get("ok"))
 
@@ -2758,7 +2996,9 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
         if camera_interval > 0 and net_id is not None:
             latest = self.camera_scans(limit=1, network_id=net_id)
             last_ts = parse_ts(latest[0].get("started_at")) if latest else None
-            if last_ts is not None and (now_dt - last_ts).total_seconds() >= camera_interval:
+            # Needs an inventory to look through, so wait for the first scan.
+            due = last_ts is None or (now_dt - last_ts).total_seconds() >= camera_interval
+            if due and self.last_scan(net_id):
                 self.run_camera_scan(network_id=net_id)
                 result["camera_scan"] = True
 
@@ -2767,7 +3007,7 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
         if speed_interval > 0 and net_id is not None:
             latest = self.speed_tests(limit=1, network_id=net_id)
             last_ts = parse_ts(latest[0].get("started_at")) if latest else None
-            if last_ts is not None and (now_dt - last_ts).total_seconds() >= speed_interval:
+            if last_ts is None or (now_dt - last_ts).total_seconds() >= speed_interval:
                 self.run_speedtest(trigger="schedule", network_id=net_id)
                 result["speedtest"] = True
 
@@ -2803,7 +3043,7 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
                     self.db.x(f"DELETE FROM {table} WHERE {column}!='' AND {column}<?", (cutoff,))
                     removed += count
             except Exception:
-                pass
+                log.warning("ignored error", exc_info=True)
         try:
             count = int(
                 self.db.scalar(
@@ -2824,7 +3064,7 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
                 self.db.x("DELETE FROM presence_sessions WHERE ended_at!='' AND ended_at<?", (cutoff,))
                 removed += count
         except Exception:
-            pass
+            log.warning("ignored error", exc_info=True)
         try:
             old_reports = self.db.q(
                 "SELECT id, path FROM reports WHERE created_at!='' AND created_at<?", (cutoff,)
@@ -2839,7 +3079,7 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
                 self.db.x("DELETE FROM reports WHERE id=?", (report["id"],))
                 removed += 1
         except Exception:
-            pass
+            log.warning("ignored error", exc_info=True)
         if removed:
             self.emit("history_pruned", removed=removed)
         return removed
@@ -2872,15 +3112,15 @@ footer {{ color: #6f8096; margin-top: 28px; border-top: 1px dashed #2b3a4d; padd
         try:
             self.stop_scheduler()
         except Exception:
-            pass
+            log.warning("ignored error", exc_info=True)
         try:
-            self.stop_api()
+            self._shutdown_api()
         except Exception:
-            pass
+            log.warning("ignored error", exc_info=True)
         try:
             self.db.close()
         except Exception:
-            pass
+            log.warning("ignored error", exc_info=True)
 
     def __enter__(self) -> "Engine":
         return self

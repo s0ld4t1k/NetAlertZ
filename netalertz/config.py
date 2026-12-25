@@ -24,6 +24,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "monitor_all_networks": True,
     "outage_detection": True,
     "auto_block_unknown": False,
+    "router_block": False,
+    "router_brand": "",
+    "router_host": "",
+    "router_username": "admin",
+    "router_password": "",
     "retention_days": 90,
     # alerts
     "alert_new_device": True,
@@ -50,7 +55,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "api_port": 8765,
     "api_token": "",
     # interface / profile / test mode
-    "theme": "tokyo-night",
+    "theme": "crt-amber",
     "operator_name": "Local operator",
     "workspace_role": "Owner",
     "demo_mode": False,
@@ -63,7 +68,6 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "group": "Discovery",
         "type": "bool",
         "help": "Run a device discovery scan when the app opens.",
-        "internal": True,
     },
     "scheduled_scans": {
         "label": "Scheduled scans",
@@ -92,14 +96,12 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "group": "Discovery",
         "type": "bool",
         "help": "Identify devices by probing common service ports after discovery.",
-        "internal": True,
     },
     "resolve_hostnames": {
         "label": "Resolve hostnames",
         "group": "Discovery",
         "type": "bool",
         "help": "Use reverse DNS and mDNS-style names when available.",
-        "internal": True,
     },
     "monitor_enabled": {
         "label": "24/7 monitoring",
@@ -121,21 +123,48 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "group": "Monitoring",
         "type": "bool",
         "help": "Scan every monitored network, not only the active one.",
-        "internal": True,
     },
     "outage_detection": {
         "label": "Outage detection",
         "group": "Monitoring",
         "type": "bool",
         "help": "Record internet outages and host/power gaps in the timeline.",
-        "internal": True,
     },
     "auto_block_unknown": {
         "label": "Auto Block unknown devices",
         "group": "Access control",
         "type": "bool",
         "help": "Automatically block newly discovered, unauthorized devices (demo mode simulates this).",
-        "internal": True,
+    },
+    "router_block": {
+        "label": "Block via router",
+        "group": "Access control",
+        "type": "bool",
+        "help": "Cut a device off the whole internet through the router, not just this computer.",
+    },
+    "router_brand": {
+        "label": "Router brand",
+        "group": "Access control",
+        "type": "str",
+        "help": "Auto-detected from the gateway. Override: tp-link, xiaomi, tenda, d-link.",
+    },
+    "router_host": {
+        "label": "Router address",
+        "group": "Access control",
+        "type": "str",
+        "help": "Router IP or host. Blank uses the detected gateway.",
+    },
+    "router_username": {
+        "label": "Router username",
+        "group": "Access control",
+        "type": "str",
+        "help": "Admin login for the router (usually admin).",
+    },
+    "router_password": {
+        "label": "Router password",
+        "group": "Access control",
+        "type": "secret",
+        "help": "Admin password, tried only to apply router blocks. Stored locally (0600).",
     },
     "retention_days": {
         "label": "History retention",
@@ -151,42 +180,36 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "group": "Alerts",
         "type": "bool",
         "help": "Alert when an unknown device joins the network.",
-        "internal": True,
     },
     "alert_offline": {
         "label": "Device offline alerts",
         "group": "Alerts",
         "type": "bool",
         "help": "Alert when a known device leaves the network.",
-        "internal": True,
     },
     "alert_online": {
         "label": "Device online alerts",
         "group": "Alerts",
         "type": "bool",
         "help": "Alert when a known device returns online.",
-        "internal": True,
     },
     "alert_risk": {
         "label": "Security risk alerts",
         "group": "Alerts",
         "type": "bool",
         "help": "Alert when an audit finds high-risk exposure.",
-        "internal": True,
     },
     "alert_camera": {
         "label": "Camera alerts",
         "group": "Alerts",
         "type": "bool",
         "help": "Alert when a possible hidden camera is detected.",
-        "internal": True,
     },
     "notify_desktop": {
         "label": "Desktop notifications",
         "group": "Integrations",
         "type": "bool",
         "help": "Send alerts to the desktop via notify-send (Linux) or osascript (macOS).",
-        "internal": True,
     },
     "webhook_url": {
         "label": "Webhook URL",
@@ -213,7 +236,6 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "type": "str",
         "placeholder": "you@example.com",
         "help": "Recipient for email alerts (requires SMTP settings below).",
-        "internal": True,
     },
     "smtp_host": {
         "label": "SMTP host",
@@ -235,21 +257,18 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "group": "Integrations",
         "type": "str",
         "help": "SMTP login username.",
-        "internal": True,
     },
     "smtp_password": {
         "label": "SMTP password",
         "group": "Integrations",
         "type": "secret",
         "help": "SMTP login password or app password.",
-        "internal": True,
     },
     "smtp_starttls": {
         "label": "SMTP STARTTLS",
         "group": "Integrations",
         "type": "bool",
         "help": "Upgrade SMTP connections with STARTTLS (disable for port 465).",
-        "internal": True,
     },
     "security_schedule": {
         "label": "Router security schedule",
@@ -257,7 +276,6 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "type": "choice",
         "options": ["off", "daily", "2days", "weekly"],
         "help": "Automatic router vulnerability and security check cadence.",
-        "internal": True,
     },
     "camera_schedule": {
         "label": "Camera scan schedule",
@@ -265,7 +283,6 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "type": "choice",
         "options": ["off", "daily", "2days", "weekly"],
         "help": "Automatic hidden camera detection cadence.",
-        "internal": True,
     },
     "speedtest_schedule": {
         "label": "Speed test schedule",
@@ -273,7 +290,6 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "type": "choice",
         "options": ["off", "daily", "weekly"],
         "help": "Automatic internet speed test cadence.",
-        "internal": True,
     },
     "api_enabled": {
         "label": "Local API & MCP server",
@@ -300,7 +316,7 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "label": "Theme",
         "group": "Interface",
         "type": "str",
-        "help": "Omarchy-inspired terminal palette (F2 cycles themes).",
+        "help": "CRT or Omarchy terminal palette (F2 cycles themes).",
         "internal": True,
     },
     "operator_name": {
@@ -308,7 +324,6 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "group": "Profile",
         "type": "str",
         "help": "Name shown as the local workspace operator.",
-        "internal": True,
     },
     "workspace_role": {
         "label": "Workspace role",
@@ -323,7 +338,6 @@ SETTING_META: dict[str, dict[str, Any]] = {
         "group": "Profile",
         "type": "bool",
         "help": "Simulate privileged actions instead of touching the host firewall.",
-        "internal": True,
     },
 }
 
@@ -346,7 +360,7 @@ def home() -> Path:
 def ensure_home() -> Path:
     """Create and return the data directory."""
     path = home()
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
 
@@ -355,12 +369,14 @@ def db_path() -> Path:
     return ensure_home() / "fingtu.db"
 
 
-def legacy_db_paths() -> list[Path]:
-    """Old NetAlertZ database locations that may be migrated on first run."""
-    paths = [Path.home() / ".netalertz" / "netalertz.db"]
-    base = home()
-    paths.extend(base.glob("*.db"))
-    return paths
+def demo_db_path() -> Path:
+    """Demo data lives apart from the real inventory."""
+    return ensure_home() / "demo.db"
+
+
+def legacy_db_path() -> Path:
+    """NetAlertZ 1.x database, imported once when no FingTUI database exists."""
+    return Path.home() / ".netalertz" / "netalertz.db"
 
 
 def export_dir() -> Path:
@@ -385,9 +401,12 @@ class Settings:
     def __init__(self, db, defaults: dict[str, Any] | None = None) -> None:
         self.db = db
         self.defaults = dict(DEFAULT_SETTINGS if defaults is None else defaults)
+        self.session: dict[str, Any] = {}  # command-line overrides, never stored
 
     def get(self, key: str, default: Any = None) -> Any:
         """Return a setting as its typed value."""
+        if key in self.session:
+            return self.session[key]
         fallback = self.defaults.get(key, default)
         value = self.db.scalar("SELECT value FROM settings WHERE key=?", (key,))
         if value is None:
@@ -423,6 +442,7 @@ class Settings:
 
     def set(self, key: str, value: Any) -> None:
         """Persist a setting."""
+        self.session.pop(key, None)
         if isinstance(value, bool):
             raw = "1" if value else "0"
         else:
@@ -444,6 +464,7 @@ class Settings:
         return result
 
     def reset(self) -> None:
-        """Restore every default setting."""
+        """Restore every default setting except the API token."""
         for key, value in self.defaults.items():
-            self.set(key, value)
+            if key != "api_token":
+                self.set(key, value)

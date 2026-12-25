@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, Static
 
 from ...engine import Engine
 from ..modals import ConfirmModal, ScheduleModal
-from ..widgets import level_color
+from ..widgets import safe as escape
+from ..widgets import PlainTable as DataTable, level_color
 from .base import BaseView, restore_table_cursor, table_cursor_key
 
 
@@ -51,7 +51,7 @@ class ControlView(BaseView):
             yield Static("Select a schedule to toggle or edit · blocked devices live in the right panel", classes="hint")
         with Horizontal(id="control-split"):
             with Vertical(id="schedules-panel", classes="panel"):
-                yield Static("SCHEDULES  [dim]· block / unblock / pause / notify on a time window[/]", classes="panel-title")
+                yield Static("SCHEDULES  [dim]· block / unblock / pause / notify on a time window · this computer only[/]", classes="panel-title")
                 yield DataTable(id="schedules-table", cursor_type="row", zebra_stripes=True)
             with Vertical(id="blocks-panel", classes="panel"):
                 yield Static("BLOCKED DEVICES & FIREWALL RULES", classes="panel-title")
@@ -273,7 +273,7 @@ class ControlView(BaseView):
             self.notify("Select a blocked device in the right panel first", "warning")
             return
         device = entry["device"]
-        result = self.engine.unblock_device(device)
+        result = self.engine.unblock_device(device["id"])
         self.notify(
             str(result.get("message") or "Unblocked"),
             "information" if result.get("ok") else "error",

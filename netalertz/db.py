@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS devices (
     risk_score INTEGER NOT NULL DEFAULT 0,
     risk_level TEXT NOT NULL DEFAULT 'low',
     last_scan_id INTEGER,
+    custom_fields TEXT NOT NULL DEFAULT '',
+    missed_scans INTEGER NOT NULL DEFAULT 0,
     UNIQUE(network_id, mac)
 );
 
@@ -268,6 +270,9 @@ class Database:
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        # The file holds SMTP/Telegram/API secrets: owner access only.
+        self.path.touch(mode=0o600, exist_ok=True)
+        self.path.chmod(0o600)
         self._backup_legacy_file()
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=15)
         self.conn.row_factory = sqlite3.Row
@@ -328,6 +333,10 @@ class Database:
     def _ensure_schema(self) -> None:
         with self._lock:
             self.conn.executescript(SCHEMA)
+            columns = self.table_columns("devices")
+            for name, kind in (("custom_fields", "TEXT NOT NULL DEFAULT ''"), ("missed_scans", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    self.conn.execute(f"ALTER TABLE devices ADD COLUMN {name} {kind}")
             self.conn.commit()
             version = self.scalar("SELECT value FROM settings WHERE key='schema_version'")
             if str(version) != str(SCHEMA_VERSION):

@@ -4,15 +4,35 @@ from __future__ import annotations
 
 from typing import Any
 
-from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, ProgressBar, Static
 
 from ...engine import Engine
-from ..widgets import StatCard, event_text, safe, status_text
+from ..widgets import safe as escape
+from ..widgets import PlainTable as DataTable, StatCard, event_text, safe, status_text
 from .base import BaseView
+
+
+# Discovery is phase-based, not a host counter; map each phase to an approximate
+# fraction so the bar advances believably. ponytail: approximate, not exact %.
+# Tokens must be unique to one message: "common" contains "on", "hostnames"
+# contains "names", so order and keywords are chosen to avoid false matches.
+_SCAN_PHASES = (
+    ("starting", 0.04), ("pinging", 0.35), ("resolving", 0.82),
+    ("names", 0.70), ("mdns", 0.70), ("host(s)", 0.90),
+    ("probing", 0.55), ("discover", 0.12),
+)
+
+
+def scan_fraction(text: str) -> float:
+    """Best-effort 0..1 progress from a scan phase message."""
+    low = str(text).lower()
+    for needle, fraction in _SCAN_PHASES:
+        if needle in low:
+            return fraction
+    return 0.5
 
 
 class DashboardView(BaseView):
@@ -33,6 +53,8 @@ class DashboardView(BaseView):
             with Vertical(id="dash-head-text"):
                 yield Static("", id="dash-headline", markup=True)
                 yield Static("", id="dash-summary", markup=True)
+                yield Static("", id="scan-phase", markup=True)
+                yield ProgressBar(total=100, show_eta=False, id="scan-bar")
             yield Button("Scan now  s", id="dash-scan", variant="primary")
         with Horizontal(id="dash-stats"):
             yield StatCard("Devices", "0", id="stat-devices")
@@ -117,9 +139,8 @@ class DashboardView(BaseView):
         alerts_card.update_stat(
             str(dash.get("unread_alerts", 0)),
             "unread alerts" if dash.get("unread_alerts") else "all clear",
+            "error" if dash.get("unread_alerts") else "success",
         )
-        alerts_card.set_class(True, "tone-error" if dash.get("unread_alerts") else "tone-success")
-        alerts_card.set_class(False, "tone-success" if dash.get("unread_alerts") else "tone-error")
         risk_total = int(counts.get("high_risk", 0)) + int(counts.get("medium_risk", 0))
         risk_card = self.query_one("#stat-risk", StatCard)
         risk_card.update_stat(
@@ -243,14 +264,22 @@ class DashboardView(BaseView):
         if access:
             lines.append(
                 f"[dim]firewall[/]     {escape(str(access.get('backend') or 'unknown'))} · "
-                + ("[#e0af68]demo mode[/]" if access.get("simulated") or access.get("demo_mode") else "[dim]live rules[/]")
+                + ("[#e0af68]demo mode[/]" if access.get("simulated") else "[dim]this computer only[/]")
             )
         self.query_one("#dash-health", Static).update("\n".join(lines))
 
         try:
             button = self.query_one("#dash-scan", Button)
-            button.disabled = bool(dash.get("scanning"))
-            button.label = "Scanning…" if dash.get("scanning") else "Scan now  s"
+            scanning = bool(dash.get("scanning"))
+            button.disabled = scanning
+            button.label = "Scanning…" if scanning else "Scan now  s"
+            self.query_one("#dash-head").set_class(scanning, "scanning")
+            if scanning:
+                phase = str(self.engine.scan_progress or "Scanning…")
+                self.query_one("#scan-phase", Static).update(f"[#7dcfff]◉[/] {phase}")
+                self.query_one("#scan-bar", ProgressBar).update(total=100, progress=scan_fraction(phase) * 100)
+            else:
+                self.query_one("#scan-bar", ProgressBar).update(progress=0)
         except Exception:
             pass
 

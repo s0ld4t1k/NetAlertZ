@@ -343,6 +343,8 @@ def seed_demo(engine, force: bool = False) -> bool:
     already = bool(engine.settings.get_bool("demo_mode", False)) and str(engine.settings.get("demo_seeded") or "") == "1"
     if already and not force:
         return False
+    if not force and engine.db.scalar("SELECT COUNT(*) FROM devices", default=0):
+        return False  # never mix demo rows into a real inventory
     if force:
         _clear_demo_data(engine)
 

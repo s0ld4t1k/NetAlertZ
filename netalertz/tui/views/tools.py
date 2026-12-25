@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from rich.markup import escape as safe  # RichLog parses Rich markup
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Input, RichLog, Static
+from textual.widgets import Button, Input, LoadingIndicator, RichLog, Static
 
 from ... import diagnostics
 from ...engine import Engine
-from ..widgets import level_color
+from ..widgets import PlainTable as DataTable, level_color
 from .base import BaseView, restore_table_cursor, table_cursor_key
 
 
@@ -36,7 +37,20 @@ class ToolsView(BaseView):
     def __init__(self, engine: Engine) -> None:
         super().__init__(engine)
         self._speed: list[dict[str, Any]] = []
-        self._busy = ""
+        self.__busy = ""
+
+    @property
+    def _busy(self) -> str:
+        return self.__busy
+
+    @_busy.setter
+    def _busy(self, label: str) -> None:
+        self.__busy = label
+        try:
+            self.query_one("#tools-busy", Static).update(f"{label}…" if label else "")
+            self.query_one("#tools-spin", LoadingIndicator).display = bool(label)
+        except Exception:
+            pass
 
     def compose(self) -> ComposeResult:
         """Compose the target toolbar, output log and speed history."""
@@ -49,6 +63,8 @@ class ToolsView(BaseView):
             yield Button("Ports  o", id="tools-ports")
             yield Button("WoL  w", id="tools-wol")
             yield Button("Speed  b", id="tools-speed")
+            yield LoadingIndicator(id="tools-spin")
+            yield Static("", id="tools-busy", classes="busy-label")
         with Horizontal(id="tools-split"):
             with Vertical(id="tools-output-panel", classes="panel"):
                 yield Static("OUTPUT  [dim]· latest command result[/]", classes="panel-title")
@@ -136,7 +152,7 @@ class ToolsView(BaseView):
             return
         if not self._begin("Ping"):
             return
-        self._write(f"\n[bold #7aa2f7]▸ ping {target}[/]")
+        self._write(f"\n[bold #7aa2f7]▸ ping {safe(target)}[/]")
         self._ping_worker(target)
 
     @work(thread=True, exclusive=True, group="tools")
@@ -150,13 +166,13 @@ class ToolsView(BaseView):
     def _ping_done(self, target: str, result: dict[str, Any]) -> None:
         if result.get("ok"):
             self._write(
-                f"[#9ece6a]✓ {target} replied[/]  avg {result.get('avg_ms')} ms · "
+                f"[#9ece6a]✓ {safe(target)} replied[/]  avg {result.get('avg_ms')} ms · "
                 f"min {result.get('min_ms')} · max {result.get('max_ms')} · "
                 f"loss {result.get('loss_pct', 0)}% · ttl {result.get('ttl') or '?'}"
             )
             self._finish(f"Ping {target}: {result.get('avg_ms')} ms")
         else:
-            self._write(f"[#f7768e]✗ ping failed[/] {result.get('error') or 'no reply'}")
+            self._write(f"[#f7768e]✗ ping failed[/] {safe(result.get('error') or 'no reply')}")
             self._finish(f"Ping failed: {result.get('error') or 'no reply'}", "error")
 
     # ------------------------------------------------------------- traceroute
@@ -168,7 +184,7 @@ class ToolsView(BaseView):
             return
         if not self._begin("Traceroute"):
             return
-        self._write(f"\n[bold #7aa2f7]▸ traceroute {target}[/]")
+        self._write(f"\n[bold #7aa2f7]▸ traceroute {safe(target)}[/]")
         self._trace_worker(target)
 
     @work(thread=True, exclusive=True, group="tools")
@@ -183,7 +199,7 @@ class ToolsView(BaseView):
         hops = result.get("hops") or []
         if result.get("raw"):
             for line in str(result["raw"]).splitlines():
-                self._write(f"[dim]{line}[/]")
+                self._write(f"[dim]{safe(line)}[/]")
         elif hops:
             for hop in hops:
                 if isinstance(hop, dict):
@@ -192,9 +208,9 @@ class ToolsView(BaseView):
                         f"[dim]{hop.get('ms', '') or ''}[/]"
                     )
                 else:
-                    self._write(f"[dim]{hop}[/]")
+                    self._write(f"[dim]{safe(hop)}[/]")
         else:
-            self._write(f"[#f7768e]✗ {result.get('error') or 'no hops discovered'}[/]")
+            self._write(f"[#f7768e]✗ {safe(result.get('error') or 'no hops discovered')}[/]")
         self._busy = ""
         ok = bool(result.get("ok") or result.get("raw") or hops)
         self.notify(
@@ -211,7 +227,7 @@ class ToolsView(BaseView):
             return
         if not self._begin("DNS lookup"):
             return
-        self._write(f"\n[bold #7aa2f7]▸ dns {target}[/]")
+        self._write(f"\n[bold #7aa2f7]▸ dns {safe(target)}[/]")
         self._dns_worker(target)
 
     @work(thread=True, exclusive=True, group="tools")
@@ -225,16 +241,16 @@ class ToolsView(BaseView):
     def _dns_done(self, target: str, result: dict[str, Any]) -> None:
         answers = result.get("answers") or []
         if answers:
-            self._write(f"[#9ece6a]✓ {target} →[/] " + ", ".join(str(a) for a in answers))
+            self._write(f"[#9ece6a]✓ {safe(target)} →[/] " + ", ".join(safe(a) for a in answers))
             if result.get("canonical"):
-                self._write(f"[dim]canonical: {result['canonical']}[/]")
+                self._write(f"[dim]canonical: {safe(result['canonical'])}[/]")
             if result.get("ptr"):
-                self._write(f"[dim]ptr: {result['ptr']}[/]")
+                self._write(f"[dim]ptr: {safe(result['ptr'])}[/]")
         else:
-            self._write(f"[#f7768e]✗ DNS lookup failed: {result.get('error') or 'no records'}[/]")
+            self._write(f"[#f7768e]✗ DNS lookup failed: {safe(result.get('error') or 'no records')}[/]")
         if result.get("raw") and not answers:
             for line in str(result["raw"]).splitlines()[:12]:
-                self._write(f"[dim]{line}[/]")
+                self._write(f"[dim]{safe(line)}[/]")
         self._busy = ""
         self.notify(
             f"{target}: {len(answers)} record(s)" if answers else f"DNS failed: {result.get('error') or 'no records'}",
@@ -250,7 +266,7 @@ class ToolsView(BaseView):
             return
         if not self._begin("Port scan"):
             return
-        self._write(f"\n[bold #7aa2f7]▸ port scan {target}[/]")
+        self._write(f"\n[bold #7aa2f7]▸ port scan {safe(target)}[/]")
         self._ports_worker(target)
 
     @work(thread=True, exclusive=True, group="tools")
@@ -264,7 +280,7 @@ class ToolsView(BaseView):
     def _ports_done(self, target: str, result: dict[str, Any]) -> None:
         ports = result.get("ports") or []
         if result.get("error"):
-            self._write(f"[#f7768e]✗ {result['error']}[/]")
+            self._write(f"[#f7768e]✗ {safe(result['error'])}[/]")
             self._busy = ""
             self.notify(f"Port scan failed: {result['error']}", "error")
             return
@@ -292,8 +308,8 @@ class ToolsView(BaseView):
         except Exception as exc:
             ok, message = False, str(exc)
         self._write(
-            f"\n[bold #7aa2f7]▸ wake-on-lan {target}[/]\n"
-            + (f"[#9ece6a]✓ {message}[/]" if ok else f"[#f7768e]✗ {message}[/]")
+            f"\n[bold #7aa2f7]▸ wake-on-lan {safe(target)}[/]\n"
+            + (f"[#9ece6a]✓ {safe(message)}[/]" if ok else f"[#f7768e]✗ {safe(message)}[/]")
         )
         self.notify(message, "information" if ok else "error")
 
@@ -326,7 +342,7 @@ class ToolsView(BaseView):
                 f"[#9ece6a]✓ Download {float(row.get('download_mbps') or 0):.1f} Mbps · "
                 f"Upload {float(row.get('upload_mbps') or 0):.1f} Mbps · "
                 f"Ping {float(row.get('ping_ms') or 0):.0f} ms[/]  "
-                f"[dim]{row.get('isp') or ''} · grade {row.get('grade') or '?'} "
+                f"[dim]{safe(row.get('isp') or '')} · grade {row.get('grade') or '?'} "
                 f"{row.get('rating') or ''}[/]"
             )
             self.notify(
@@ -334,7 +350,7 @@ class ToolsView(BaseView):
                 f"{float(row.get('upload_mbps') or 0):.1f}↑ Mbps"
             )
         else:
-            self._write(f"[#f7768e]✗ Speed test failed: {row.get('error') or 'no result'}[/]")
+            self._write(f"[#f7768e]✗ Speed test failed: {safe(row.get('error') or 'no result')}[/]")
             self.notify(f"Speed test failed: {row.get('error') or 'no result'}", "error")
         self.refresh_data()
         self.refresh_chrome()

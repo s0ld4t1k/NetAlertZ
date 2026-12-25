@@ -20,12 +20,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
+from .access import admin_prefix
+from .lan_names import discover_names
 from .utils import (
-    LINUX,
     MACOS,
     WINDOWS,
     default_gateway,
-    in_network,
+    is_ip,
     normalize_mac,
     parse_arp_table,
     parse_cidr,
@@ -351,7 +352,9 @@ DEVICE_ICONS: dict[str, str] = {
     "smart-home": "◈",
     "iot": "◇",
     "server": "▦",
-    "watch": "◷",
+    "wearable": "◷",
+    "desktop": "▣",
+    "network": "⌘",
     "nas": "▦",
     "unknown": "▪",
 }
@@ -369,6 +372,24 @@ CAMERA_KEYWORDS = (
 )
 
 
+def contains_word(text: str, needle: str) -> bool:
+    """Match ``needle`` as a word, so "Manufacturing" is not a Ring camera."""
+    return re.search(rf"(?<![a-z]){re.escape(needle.lower())}(?![a-z])", text.lower()) is not None
+
+
+def _has(text: str, needle: str) -> bool:
+    """Substring match, except short needles which must stand alone ("nas", not "anastasia")."""
+    return contains_word(text, needle) if len(needle) <= 4 and needle.isalnum() else needle.lower() in text.lower()
+
+
+def camera_evidence(text: str) -> str:
+    """Return the camera vendor or keyword found in ``text``, if any."""
+    for vendor in CAMERA_VENDORS:
+        if contains_word(text, vendor):
+            return vendor
+    return next((word for word in CAMERA_KEYWORDS if _has(text, word)), "")
+
+
 # ------------------------------------------------------------------ identify
 def _hostname_hints(hostname: str) -> dict[str, str]:
     """Infer identity from a hostname. Returns a partial device record."""
@@ -383,8 +404,8 @@ def _hostname_hints(hostname: str) -> dict[str, str]:
         (("imac",), {"brand": "Apple", "model": "iMac", "os_name": "macOS", "device_type": "computer"}),
         (("mac-mini", "macmini", "mac mini"), {"brand": "Apple", "model": "Mac mini", "os_name": "macOS", "device_type": "computer"}),
         (("apple-tv", "appletv", "apple tv"), {"brand": "Apple", "model": "Apple TV", "os_name": "tvOS", "device_type": "tv"}),
-        (("homepod",), {"brand": "Apple", "model": "HomePod", "os_name": "audioOS", "device_type": "speaker"}),
-        (("apple-watch", "applewatch"), {"brand": "Apple", "model": "Apple Watch", "os_name": "watchOS", "device_type": "watch"}),
+        (("homepod", "audioaccessory"), {"brand": "Apple", "model": "HomePod", "os_name": "audioOS", "device_type": "speaker"}),
+        (("apple-watch", "applewatch"), {"brand": "Apple", "model": "Apple Watch", "os_name": "watchOS", "device_type": "wearable"}),
         (("apple",), {"brand": "Apple", "device_type": "phone"}),
         (("pixel",), {"brand": "Google", "model": "Pixel", "os_name": "Android", "device_type": "phone"}),
         (("galaxy", "sm-g", "sm-s", "sm-a"), {"brand": "Samsung", "model": "Galaxy", "os_name": "Android", "device_type": "phone"}),
@@ -406,12 +427,12 @@ def _hostname_hints(hostname: str) -> dict[str, str]:
         (("nintendo", "switch"), {"brand": "Nintendo", "model": "Switch", "device_type": "console"}),
         (("tesla",), {"brand": "Tesla", "model": "Vehicle", "device_type": "iot"}),
         (("camera", "cam-", "-cam", "ipcam", "doorbell", "nvr", "dvr", "cctv", "onvif", "rtsp"), {"device_type": "camera"}),
-        (("tv", "bravia", "webos", "tizen", "philips-tv", "hisense", "vizio"), {"device_type": "tv"}),
+        (("tv", "smarttv", "bravia", "webos", "tizen", "philips-tv", "hisense", "vizio"), {"device_type": "tv"}),
         (("router", "gateway", "fritz", "openwrt", "dd-wrt", "unifi", "edgerouter", "deco", "orbi"), {"device_type": "router"}),
         (("espressif", "esp32", "esp8266", "tuya", "shelly", "sonoff", "tasmota", "smart", "plug", "bulb"), {"device_type": "smart-home"}),
     ]
     for needles, hints in rules:
-        if any(needle in text for needle in needles):
+        if any(_has(text, needle) for needle in needles):
             result.update(hints)
             break
     return result
@@ -423,12 +444,9 @@ def _vendor_hints(vendor: str) -> dict[str, str]:
     result: dict[str, str] = {}
     if not text:
         return result
-    if any(name.lower() in text for name in CAMERA_VENDORS):
-        result.update({"device_type": "camera", "os_name": "Camera firmware"})
-        for name in CAMERA_VENDORS:
-            if name.lower() in text:
-                result["brand"] = name
-                break
+    camera = next((name for name in CAMERA_VENDORS if contains_word(text, name)), "")
+    if camera:
+        result.update({"device_type": "camera", "os_name": "Camera firmware", "brand": camera})
     elif "apple" in text:
         result.update({"brand": "Apple", "os_name": "Apple device", "device_type": "phone"})
     elif "samsung" in text:
@@ -449,7 +467,7 @@ def _vendor_hints(vendor: str) -> dict[str, str]:
         result.update({"brand": "Sony", "device_type": "tv"})
     elif any(x in text for x in ("brother", "canon", "epson", "xerox", "lexmark")):
         result.update({"brand": vendor, "device_type": "printer"})
-    elif any(x in text for x in ("intel", "dell", "lenovo", "hp", "asustek", "asustek computer", "micro-star", "gigabyte", "realtek")):
+    elif any(contains_word(text, x) for x in ("intel", "dell", "lenovo", "hp", "asustek", "asustek computer", "micro-star", "gigabyte", "realtek")):
         result.update({"device_type": "computer"})
     elif any(x in text for x in ("vmware", "virtualbox", "qemu", "xen", "parallels", "docker")):
         result.update({"device_type": "server", "os_name": "Virtual machine"})
@@ -470,6 +488,8 @@ def identify_device(
     gateway: str = "",
     local_ip: str = "",
     local_hostname: str = "",
+    model: str = "",
+    kind: str = "",
 ) -> dict[str, str]:
     """Classify a host into brand/model/OS/type, with conservative guesses."""
     ports = ports or {}
@@ -484,7 +504,7 @@ def identify_device(
 
     def merge(new: dict[str, str]) -> None:
         for key, value in new.items():
-            if value and not hints.get(key):
+            if value and hints.get(key) in ("", "unknown", None):
                 hints[key] = value
 
     clean_host = (hostname or "").strip().rstrip(".")
@@ -492,9 +512,14 @@ def identify_device(
     if clean_host.startswith("_") or clean_host.lower() in {"localhost"}:
         clean_host = ""
 
+    if model:
+        hints["model"] = model
     merge(_hostname_hints(clean_host))
-    merge(_vendor_hints(vendor))
+    merge(_hostname_hints(model))
+    if kind:
+        merge({"device_type": kind})
 
+    # Position on the network beats a guess from the network-card vendor.
     if ip and ip == local_ip:
         system = platform.system()
         merge(
@@ -515,6 +540,8 @@ def identify_device(
                 "device_type": "router",
             }
         )
+
+    merge(_vendor_hints(vendor))
 
     # Port based hints, strongest first.
     if ip != gateway and ip != local_ip:
@@ -622,7 +649,8 @@ class Scanner:
 
     def effective_method(self) -> str:
         """Human-readable description of the active discovery pipeline."""
-        return "nmap + ARP + TCP probe" if shutil.which("nmap") else "ping/TCP sweep + ARP"
+        base = "nmap + ARP + TCP probe" if shutil.which("nmap") else "ping/TCP sweep + ARP"
+        return f"arp-scan + {base}" if shutil.which("arp-scan") else base
 
     def plan_targets(self) -> list[str]:
         """Targets that would be scanned right now (for status displays)."""
@@ -635,6 +663,8 @@ class Scanner:
     def resolve_target(self, network: dict | None = None) -> dict[str, Any]:
         """Resolve target CIDR + local gateway/interface info for a network."""
         override = str(self.settings.get("scan_target") or "").strip()
+        if network and not network.get("is_active"):
+            override = ""  # the override replaces the active network only
         info = primary_network()
         cidr = override or (network or {}).get("cidr") or info.get("cidr") or ""
         if subnet_has_no_hosts(cidr):
@@ -675,6 +705,10 @@ class Scanner:
             return alive
         if not shutil.which("ping"):
             return alive
+        if shutil.which("fping") and len(targets) <= 1024:
+            code, out, _ = run_command(["fping", "-a", "-q", "-r", "1", "-t", "400", *targets], timeout=60)
+            if code in (0, 1):  # 1 = some hosts did not answer
+                return {line.strip() for line in out.splitlines()} & set(targets)
         workers = min(workers, max(4, len(targets)))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fingtu-ping") as pool:
             futures = {pool.submit(self._ping_once, ip): ip for ip in targets}
@@ -716,6 +750,21 @@ class Scanner:
                 except Exception:
                     continue
         return alive
+
+    def _arp_scan(self, cidr: str, iface: str) -> dict[str, dict]:
+        """Layer-2 sweep; needs root or passwordless sudo, otherwise returns nothing."""
+        if not shutil.which("arp-scan"):
+            return {}
+        args = [*admin_prefix(), "arp-scan", "-q"]
+        if iface:
+            args += ["-I", iface]
+        _, out, _ = run_command([*args, cidr], timeout=60)
+        hosts: dict[str, dict] = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and is_ip(parts[0]) and normalize_mac(parts[1]):
+                hosts[parts[0]] = {"ip": parts[0], "mac": normalize_mac(parts[1]), "vendor": "", "hostname": ""}
+        return hosts
 
     # ---------------------------------------------------------------- nmap xml
     def _nmap_discover(self, cidr: str) -> tuple[dict[str, dict], str] | None:
@@ -786,22 +835,20 @@ class Scanner:
         gateway = net.get("gateway", "")
         local_ip = net.get("local_ip", "")
         iface = net.get("iface", "")
-        if target_cidr != net["cidr"] and net.get("cidr"):
-            # Custom target: collect gateway/local only if they are in range.
-            pass
 
         hosts: dict[str, dict[str, Any]] = {}
         nmap_error = ""
         note(f"Discovering hosts on {target_cidr}…")
         nmap_result = self._nmap_discover(target_cidr)
-        method = "nmap"
         if nmap_result is not None:
             nmap_hosts, nmap_error = nmap_result
             hosts.update({ip: dict(row) for ip, row in nmap_hosts.items()})
-        else:
-            method = "sweep"
+        if local_ip in target_set:
+            for ip, row in self._arp_scan(target_cidr, iface).items():
+                if ip in target_set:
+                    hosts.setdefault(ip, row)
+                    hosts[ip]["mac"] = hosts[ip].get("mac") or row["mac"]
         if not hosts:
-            method = "sweep"
             note("Pinging addresses…")
             alive = self._ping_sweep(targets)
             note("Probing common ports…")
@@ -838,6 +885,15 @@ class Scanner:
         # Fill vendor + hostname data.
         local_hostname = socket.gethostname()
         if self.settings.get_bool("resolve_hostnames", True):
+            if local_ip in target_set:
+                note("Asking devices for their names (mDNS/SSDP)…")
+                for ip, info in discover_names(sorted(hosts), local_ip).items():
+                    if ip in hosts:
+                        row = hosts[ip]
+                        row["hostname"] = info.get("name") or row.get("hostname", "")
+                        row["vendor"] = row.get("vendor") or info.get("vendor", "")
+                        row["model"] = info.get("model", "")
+                        row["kind"] = info.get("kind", "")
             note("Resolving hostnames…")
             pending = [row for row in hosts.values() if not row.get("hostname")]
             if pending:
@@ -910,6 +966,8 @@ class Scanner:
                 gateway=gateway,
                 local_ip=local_ip,
                 local_hostname=local_hostname,
+                model=row.get("model", ""),
+                kind=row.get("kind", ""),
             )
             risk_score, risk_level = risk_from_ports(ports)
             records.append(

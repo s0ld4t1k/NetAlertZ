@@ -12,13 +12,14 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, RichLog, Sparkline, Static, TabbedContent, TabPane
+from textual.widgets import Button, RichLog, Sparkline, Static, TabbedContent, TabPane
 
 from .. import diagnostics
+from ..access import LOCAL_ONLY
 from ..engine import Engine
 from ..utils import human_duration, local_ts
-from .modals import ConfirmModal, EditDeviceModal
-from .widgets import STATUS_COLORS, STATUS_GLYPHS, event_text, level_color, safe, status_text
+from .modals import ConfirmModal, EditDeviceModal, PromptModal
+from .widgets import PlainTable as DataTable, STATUS_COLORS, STATUS_GLYPHS, event_text, level_color, meter_text, safe
 
 
 class DeviceDetailScreen(ModalScreen):
@@ -194,11 +195,14 @@ class DeviceDetailScreen(ModalScreen):
             ("Block source", device.get("block_source") or "—"),
             ("Flags", ", ".join(flags) or "none"),
         ]
+        score = int(device.get("risk_score") or 0)
         for label, value in rows:
-            style = "#c0caf5"
             if label == "Risk":
-                style = f"bold {level_color(risk_level)}"
-            table.add_row(label, Text(str(value), style=style))
+                cell = meter_text(score, 100, level_color(risk_level))
+                cell.append(f"  {risk_level.upper()} ({score})", style=f"bold {level_color(risk_level)}")
+                table.add_row(label, cell)
+                continue
+            table.add_row(label, Text(str(value), style="#c0caf5"))
         heading = Text("Device profile", style="bold #7aa2f7")
         body: list[Any] = [heading, Text(""), table]
         notes = str(device.get("notes") or "").strip()
@@ -379,7 +383,7 @@ class DeviceDetailScreen(ModalScreen):
             self.app.push_screen(
                 ConfirmModal(
                     f"Block {self.device.get('name')}?",
-                    "This installs a local firewall rule (or simulates it in demo mode). "
+                    f"{LOCAL_ONLY} Demo mode only simulates it. "
                     "The requirement depends on your OS privileges — failures are reported transparently.",
                     "Block device",
                     danger=True,
@@ -391,13 +395,35 @@ class DeviceDetailScreen(ModalScreen):
         """Apply blocking after confirmation."""
         if not confirmed:
             return
-        result = self.engine.block_device(self.device["id"], source="manual")
+        self._apply_block(self.engine.block_device(self.device["id"], source="manual"))
+
+    def _apply_block(self, result: dict) -> None:
+        """Report a block result, prompting once for the router password if needed."""
+        if result.get("needs_password"):
+            self.app.push_screen(
+                PromptModal(
+                    f"{result.get('brand', 'router').title()} router password",
+                    "Admin password",
+                    placeholder="router admin password",
+                    password=True,
+                    hint="Stored locally so later blocks need no prompt.",
+                ),
+                self._password_entered,
+            )
+            return
         severity = "information" if result.get("ok") else "error"
         self.app.notify(str(result.get("message") or "Block failed"), severity=severity)
         self._reload()
         refresh = getattr(self.app, "refresh_sidebar", None)
         if callable(refresh):
             refresh()
+
+    def _password_entered(self, password: str | None) -> None:
+        """Save the router password and retry the block once."""
+        if not password:
+            return
+        self.engine.settings.set("router_password", password)
+        self._apply_block(self.engine.block_device(self.device["id"], source="manual"))
 
     def action_delete(self) -> None:
         """Confirm deletion of the device."""
@@ -507,7 +533,7 @@ class DeviceDetailScreen(ModalScreen):
         try:
             output = self.query_one("#tool-output", RichLog)
             for line in (text or "(no output)").splitlines():
-                output.write(line)
+                output.write(Text(line))
             output.write("[dim]— done —[/]")
         except Exception:
             pass

@@ -1,11 +1,18 @@
-"""Omarchy-flavoured terminal palettes for FingTUI.
+"""CRT and Omarchy terminal palettes for FingTUI.
 
-Every palette is dark, flat and high-contrast: no gradients, no glossy
-chrome, just crisp terminal phosphor. ``tokyo-night`` is the default.
+``crt-amber`` is the default. Views are written with the Tokyo Night colours;
+``PaletteFilter`` repaints those with the active theme when lines are drawn.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
+
+from rich.color import Color as RichColor
+from rich.segment import Segment
+from rich.style import Style
+from textual.color import Color
+from textual.filter import LineFilter
 from textual.theme import Theme
 
 
@@ -24,6 +31,7 @@ def _theme(
     boost: str,
 ) -> Theme:
     """Build a Textual theme from the small FingTUI palette contract."""
+    muted = Color.parse(bg).blend(Color.parse(fg), 0.6).hex
     return Theme(
         name=name,
         primary=primary,
@@ -39,10 +47,20 @@ def _theme(
         boost=boost,
         dark=True,
         luminosity_spread=0.10,
+        # Textual would make these neutral grey, which breaks a phosphor screen.
+        variables={"text-muted": muted, "text-disabled": muted},
     )
 
 
 THEMES: dict[str, Theme] = {
+    "crt-amber": _theme(
+        "crt-amber", "#ffb000", "#d98c1a", "#ffd580", "#ffc845", "#ff8c1a",
+        "#ff5533", "#ffb84d", "#0c0700", "#0c0700", "#120b00", "#2b1b00",
+    ),
+    "crt-green": _theme(
+        "crt-green", "#33ff66", "#1fc45a", "#a6ffbf", "#33ff66", "#d4ff4d",
+        "#ff6b4a", "#66e58c", "#010a04", "#010a04", "#021006", "#07290f",
+    ),
     "tokyo-night": _theme(
         "tokyo-night", "#7aa2f7", "#bb9af7", "#7dcfff", "#9ece6a", "#e0af68",
         "#f7768e", "#c0caf5", "#1a1b26", "#16161e", "#1f2335", "#292e42",
@@ -86,6 +104,53 @@ THEMES: dict[str, Theme] = {
 }
 
 THEME_ORDER = list(THEMES.keys())
-DEFAULT_THEME = "tokyo-night"
+DEFAULT_THEME = "crt-amber"
 
-__all__ = ["DEFAULT_THEME", "THEMES", "THEME_ORDER"]
+# Colours written in the views, and the theme colour each one stands for.
+VIEW_COLORS = {
+    "#7aa2f7": "primary",
+    "#bb9af7": "secondary",
+    "#7dcfff": "accent",
+    "#9ece6a": "success",
+    "#e0af68": "warning",
+    "#f7768e": "error",
+    "#c0caf5": "foreground",
+    "#a9b1d6": "foreground",
+    "#7f849c": "muted",
+}
+
+
+@lru_cache(maxsize=len(THEMES))
+def _repaint_map(name: str) -> dict:
+    """Map view colours to the colours of one theme."""
+    theme = THEMES[name]
+    muted = theme.variables["text-muted"]
+    return {
+        RichColor.parse(source).triplet: RichColor.parse(muted if role == "muted" else getattr(theme, role))
+        for source, role in VIEW_COLORS.items()
+    }
+
+
+@lru_cache(maxsize=4096)
+def _repaint(style: Style, name: str) -> Style:
+    """Return the style with its view colours replaced."""
+    colors = _repaint_map(name)
+    fg = colors.get(style.color.triplet) if style.color else None
+    bg = colors.get(style.bgcolor.triplet) if style.bgcolor else None
+    return style + Style(color=fg, bgcolor=bg) if fg or bg else style
+
+
+class PaletteFilter(LineFilter):
+    """Repaint view colours, so a theme changes everything on screen."""
+
+    theme = DEFAULT_THEME
+
+    def apply(self, segments: list[Segment], background: Color) -> list[Segment]:
+        """Repaint one rendered line."""
+        return [
+            Segment(text, _repaint(style, self.theme) if style else style, control)
+            for text, style, control in segments
+        ]
+
+
+__all__ = ["DEFAULT_THEME", "PaletteFilter", "THEMES", "THEME_ORDER"]
