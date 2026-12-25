@@ -4,16 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netalertz"
-version = "1.0.0"
-description = "Terminal-native network discovery, inventory, presence and alerting."
+version = "2.0.0"
+description = "FingTUI - Fing-style network discovery, monitoring, security and diagnostics in the terminal."
 readme = "README.md"
 requires-python = ">=3.10"
-keywords = ["network", "discovery", "tui", "terminal", "monitoring", "netalertx"]
+keywords = ["fing", "network", "discovery", "tui", "terminal", "monitoring", "security"]
 classifiers = [
     "Environment :: Console",
     "Intended Audience :: System Administrators",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Topic :: System :: Networking :: Monitoring",
 ]

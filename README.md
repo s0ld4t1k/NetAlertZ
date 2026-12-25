@@ -1,69 +1,49 @@
-# NetAlertZ
+# FingTUI
 
-**Network intelligence in your terminal.** NetAlertZ is a terminal-native
-network discovery, inventory, presence and alerting app inspired by NetAlertX —
-rebuilt as a single Python application with a fully custom TUI.
+**The network, under your cursor.**
 
-No Docker. No daemon. No web server. Just Python and your terminal.
+FingTUI is a terminal clone of [Fing](https://www.fing.com/) (free and paid
+tiers) rebuilt as a single Python app for Linux, macOS and Windows. It keeps
+the Omarchy / old-terminal look: flat dark palettes, heavy and double borders,
+ASCII accents and keyboard-first navigation.
 
-![NetAlertZ dashboard](docs/dashboard.png)
+No Docker, no browser, no cloud account. Just Python, your terminal and a
+local SQLite database.
 
-| Devices | Network tree |
+## What it does
+
+| Fing capability | FingTUI implementation |
 | --- | --- |
-| ![Devices view](docs/devices.png) | ![Network tree](docs/network.png) |
-
-## Why NetAlertZ
-
-NetAlertX is great, but it expects a browser and a container stack. NetAlertZ
-keeps the useful parts — discovery, device history, presence, alerts, topology
-and automation — and runs directly on the machine that is doing the scanning.
-
-- **One process** — `python -m netalertz` starts everything.
-- **One data file** — everything is stored in a local SQLite database.
-- **No services** — no Docker, systemd unit, reverse proxy or web UI required.
-- **Terminal first** — keyboard-driven, fast, and comfortable over SSH.
-
-## Features
-
-| Area | What you get |
-| --- | --- |
-| **Dashboard** | Live device KPIs, 24-hour presence sparkline, scan history, recent events, devices needing attention. |
-| **Devices** | Searchable inventory with status filters, owners, groups, locations, favourites, tags, archive and CSV import/export. |
-| **Device detail** | Overview, activity, presence sparkline, connection sessions and built-in diagnostics (ping, nmap, traceroute). |
-| **Events** | Filterable event stream: new devices, connections, disconnects, down/online transitions, scans, tool runs and more. |
-| **Presence** | Hourly heatmap and uptime percentages per device, with partial/offline/sleeping states. |
-| **Network tree** | Parent/child topology built from device relationships and parent ports. |
-| **Scanners** | Backend health, active discovery method, targets, schedule, scan history and per-scan diagnostics. |
-| **Automations** | Rule engine with triggers, conditions and field actions for automatic enrichment. |
-| **Alerts** | In-app notification inbox with read state; optional webhook and Telegram delivery. |
-| **Settings** | Edit every setting in the TUI, reset defaults, import/export CSV, inspect storage paths. |
-| **Logs** | Live application log with level filters. |
-| **Help** | Built-in keyboard map, concepts and command reference. |
-
-Other details:
-
-- Four themes (`netalertz`, `ember`, `nord`, `mono`) — cycle with `F2`.
-- Wake-on-LAN for known devices.
-- Demo dataset for exploring the UI without touching the network.
-- Scheduled background scans with a configurable interval.
-- Down detection with a configurable threshold and sleepy-device handling.
-- Optional hostname resolution and offline OUI vendor lookup.
-- No telemetry; nothing leaves the machine unless you configure a webhook or
-  Telegram bot.
+| **Discovery & recognition** | LAN sweep with `nmap`, ARP cache, `arp-scan`/`fping` when present, plus pure-Python TCP probes. Normalises MACs, resolves hostnames, looks up vendors from local OUI tables, infers device type/OS/risk and probes common ports. |
+| **24/7 monitoring** | Background scheduler checks arrivals, departures, online/offline transitions and internet outages; retention pruning keeps history bounded. |
+| **Events, alerts & notifications** | Timeline with alert inbox (read/unread, delete), plus optional desktop notifications, webhook, Telegram, SMTP email and in-app toasts. |
+| **People & presence** | Household directory with roles, presence sessions, tracked online time and per-device ownership. |
+| **Device control** | Rename, classify, assign owner, favourite, archive, add manually, export CSV, Wake-on-LAN, forget. |
+| **Ping, traceroute, DNS, ports** | Tools view with ping, traceroute, DNS lookup, TCP port scanner, port scan on devices and an internet speed test with ISP grade. |
+| **Router security audit** | Grades the gateway and risky devices: exposed admin ports, weak services, suspicious endpoints and findings. |
+| **Hidden-camera detection** | Scans inventory for camera vendors, ports, names and traffic hints; flags suspected devices for review. |
+| **Outage detection** | Periodic connectivity probes record internet outages and downtime duration. |
+| **Block / unblock + Auto Block** | Honest OS firewall adapters: Linux `iptables` chain `FINGTU`, macOS `pfctl` anchor `fingtu`, Windows `netsh advfirewall` rules. Optionally auto-block unknown devices. Demo mode simulates the action. |
+| **Schedules & parental controls** | Time-window pause/block/unblock/notify rules for a device or the whole network. |
+| **Reports** | Markdown, HTML, CSV and JSON reports with in-app preview; saved under the exports folder. |
+| **Workspaces & members** | Multiple networks with roles (Owner/Admin/Member/Viewer), active-network switching and member management. |
+| **Automation & local API** | Token-protected REST API and MCP (JSON-RPC) server on `127.0.0.1`, plus CLI flags for scripted use. |
+| **Themes & layout** | Ten dark palettes cycled with `F2`; responsive sidebar/rail and compact layouts for narrow or short terminals. |
 
 ## Requirements
 
 - Python **3.10+**
-- macOS or Linux
-- At least one discovery tool is recommended:
-  - [`nmap`](https://nmap.org/) — portable host discovery (recommended)
-  - [`arp-scan`](https://github.com/royhills/arp-scan) — best signal quality on a LAN
-  - `fping` — fast ping sweeps
-  - The OS ARP/neighbour cache is always used as a fallback
+- Textual **8.2.8** (installed from `requirements.txt` / `pyproject.toml`)
+- Linux, macOS or Windows
+- Optional discovery/diagnostic tools (FingTUI degrades gracefully without them):
+  - [`nmap`](https://nmap.org/) — recommended host discovery and MAC/vendor data
+  - `arp-scan` and/or `fping` — faster or higher-signal LAN sweeps
+  - OS `ping` / `traceroute` / `arp` (or `ip`, `route`, `netsh`) — used when available
+  - On Linux, `iptables` + `sudo -n` (or root) for real blocking; macOS `pfctl`; Windows `netsh` run as Administrator
 
-`arp-scan` and some `nmap` modes need root privileges. NetAlertZ never runs
-`sudo` for you; without elevated privileges discovery still works, but MAC
-addresses and vendor enrichment may be limited on some platforms.
+FingTUI never prompts for `sudo` and never fakes privileged actions. When a
+firewall backend is unsupported or unprivileged, the UI and API report the
+exact reason.
 
 ## Quick start
 
@@ -72,28 +52,27 @@ cd NetAlertZ
 ./run.sh
 ```
 
-`run.sh` creates `.venv`, installs the pinned dependency, and launches the app.
-Everything after that is inside the TUI: press `s` to scan, `?` for help,
-`F2` to change theme, and `Ctrl+Q` to quit.
+`run.sh` (POSIX shells) creates `.venv`, installs the pinned dependency and
+launches the app. On Windows, use:
 
-Explore the interface without scanning your network:
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m netalertz
+```
+
+Explore without touching the network:
 
 ```bash
 ./run.sh --demo
 ```
 
-## Manual installation
+Or install as a command:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python -m netalertz
-```
-
-Or install it as a normal command:
-
-```bash
 pip install -e .
 netalertz
 ```
@@ -113,142 +92,225 @@ netalertz [options]
   -h, --help         show help
 ```
 
-Examples:
-
-```bash
-netalertz --demo                 # explore a populated fake network
-netalertz --scan                 # start scanning right away
-netalertz --no-scan              # open in read-only/quiet mode
-netalertz --db ./lab.db          # keep a separate lab inventory
-netalertz --interval 300         # scan every five minutes
-```
+Demo mode disables automatic scanning unless `--scan` is also given, so a demo
+never generates surprise network traffic.
 
 ## Keyboard
 
 | Key | Action |
 | --- | --- |
-| `1`–`9` | Jump to Dashboard, Devices, Events, Presence, Network, Scanners, Automations, Alerts, Settings |
-| `l` / `h` / `?` | Logs / Help |
-| `s` | Run a discovery scan |
+| `1` … `0` | Jump to Dashboard, Devices, Timeline, People, Security, Tools, Control, Reports, Networks, Settings |
+| `?` / `F1` | Open Help |
+| `s` | Run a discovery scan on the active network |
 | `r` | Refresh the current view |
-| `/` | Focus search |
-| `Enter` | Open the selected row |
-| `n` | New device or automation (context sensitive) |
-| `e` | Export devices to CSV (Devices view) / edit (device detail) |
-| `d` | Delete the selected event, notification or automation |
-| `w` / `a` / `f` | Wake / archive / favourite a device (detail view) |
+| `F2` | Cycle themes (persisted) |
+| `/` | Focus the view's search/filter |
+| `Enter` | Open the selected device or act on the selected row |
+| `Tab` | Move focus |
 | `Esc` | Close a dialog without saving |
-| `F2` | Cycle themes |
 | `Ctrl+Q` | Quit |
 
-## How discovery works
+Per-view shortcuts appear in each toolbar and the footer. Examples: `n` new
+device/schedule/person/network; `e` edit/export; `d` delete; `m` add member;
+`a` run audit / activate network; `c` camera scan / CSV report; `u` unblock;
+`Space` toggles a schedule; in Tools `p` ping, `t` traceroute, `d` DNS, `o`
+ports, `w` Wake-on-LAN, `b` speed test; in Reports `m` Markdown, `h` HTML,
+`c` CSV, `j` JSON, `g` preview.
 
-NetAlertZ tries the best available backend and degrades gracefully:
+## The views
 
-```text
-arp-scan  →  nmap  →  fping  →  OS ARP cache
-```
-
-1. **Plan targets** — use `Settings → Scanning → Scan targets`, or auto-detect
-   the most likely physical LAN interface (VPN and virtual interfaces are
-   de-prioritised).
-2. **Discover hosts** — run the configured backend and merge anything already
-   present in the OS neighbour cache.
-3. **Identify** — normalise MAC addresses, look up vendors from a bundled OUI
-   table, resolve hostnames when enabled, and infer a device type.
-4. **Ingest** — update existing devices by MAC (or by IP when no MAC is
-   available), create new ones, and mark missing devices offline/down.
-5. **Record history** — write scan results, events and hourly presence samples.
-6. **Automate** — apply matching automation rules and send configured alerts.
-
-## Data and configuration
-
-All state lives in `~/.netalertz` by default:
-
-| Path | Contents |
-| --- | --- |
-| `~/.netalertz/netalertz.db` | SQLite database (devices, events, scans, presence, settings, rules, notifications) |
-| `~/.netalertz/netalertz.log` | Rotating application log |
-| `~/.netalertz/exports/` | CSV exports created from the UI |
-
-Override the location for testing or multiple inventories:
-
-```bash
-NETALERTZ_HOME=/tmp/netalertz-lab ./run.sh
-```
-
-Back up the app by copying `netalertz.db`. There is no external service to
-export or restore.
+1. **Dashboard** — network head, device KPIs, live alerts, monitoring/API
+   health, recent activity, outages and active schedules.
+2. **Devices** — searchable inventory with status/type/risk/blocked filters,
+   sorting, CSV export, add device and device detail screen (overview,
+   activity, presence, sessions, schedules, diagnostics, edit/block/WoL/etc.).
+3. **Timeline** — alert inbox with mark-all-read/delete beside the raw event
+   stream, with CSV export.
+4. **People** — household directory, presence sessions and tracked time.
+5. **Security** — router security audit, hidden-camera scan, findings preview
+   and outage history.
+6. **Tools** — ping, traceroute, DNS lookup, TCP port scan, Wake-on-LAN and
+   speed test with ISP rating.
+7. **Control** — parental schedules (pause/block/unblock/notify) and blocked
+   devices with firewall backend state.
+8. **Reports** — generate and preview Markdown, HTML, CSV and JSON reports.
+9. **Networks** — multi-network workspaces, active network switch, CIDR/gateway
+   settings and members/roles.
+10. **Settings** — every preference (discovery, alerts, automation, API,
+    interface), storage paths and local API/MCP controls.
 
 ## Demo mode
 
-`--demo` seeds a realistic 25-device network (gateway, switches, access points,
-phones, laptops, servers, IoT, cameras, consoles, offline and archived devices)
-with events, presence history, sessions, automations and notifications.
+`--demo` seeds a realistic network (30 devices across 2 networks, 6 people,
+schedules, presence sessions, events, alerts, audits, camera scans, speed
+tests and outages). Re-running `--demo` leaves an existing database alone;
+`--reset-demo` wipes and reseeds it. In demo mode firewall block/unblock is
+simulated and recorded in the timeline, and all data lives in the local
+database only.
 
 ```bash
 ./run.sh --demo            # seed only when the database is empty
 ./run.sh --reset-demo      # wipe and reseed (destructive)
 ```
 
-Demo mode disables automatic scanning by default so it does not generate
-surprise network traffic. Add `--scan` if you want to scan as well.
+## How discovery works
+
+1. **Plan targets** — use the active network's CIDR, or set `Scan target`
+   (single IP, hostname or CIDR) in Settings. Auto-detection picks the most
+   likely physical LAN interface and de-prioritises VPN/virtual interfaces.
+2. **Discover hosts** — prefer `nmap` host discovery when installed; otherwise
+   fall back to `arp-scan`, `fping`, pure-Python TCP connect probes and the OS
+   ARP/neighbour cache. Duplicate MACs reported on multiple IPs are merged.
+3. **Recognise** — normalise MAC addresses, look up vendors from bundled/local
+   OUI tables, resolve hostnames when enabled, infer device type/OS and probe
+   common TCP ports.
+4. **Reconcile** — match existing devices by MAC (or IP when no MAC is
+   available), create new ones, mark missing devices offline and emit
+   arrival/departure/risk events.
+5. **Monitor** — the scheduler enforces parental schedules, probes connectivity
+   for outages, runs periodic scans/audits/camera/speed tests and prunes old
+   history according to `retention_days`.
+
+## Local API & MCP
+
+Open **Settings → Local API & MCP** and press `t` (or the Start API button).
+The server binds to `127.0.0.1` only (default port `8765`) and requires the
+configured bearer token on every `/api/*` and `/mcp` request:
+
+```bash
+curl -H "Authorization: Bearer $FINGTUI_TOKEN" http://127.0.0.1:8765/api/status
+```
+
+The token is generated/rotated in Settings and shown masked there. The server
+can also start automatically when `api_enabled` is on.
+
+REST endpoints:
+
+```text
+GET  /api/status
+GET  /api/devices?network_id=&status=&search=
+GET  /api/events?limit=&network_id=
+GET  /api/alerts?limit=&network_id=&unread=1
+GET  /api/networks
+GET  /api/reports
+GET  /api/speedtests
+GET  /api/audits
+GET  /api/outages
+
+POST /api/scan            {"network_id": 1}
+POST /api/block           {"device": "aa:bb:cc:dd:ee:ff"}
+POST /api/unblock         {"device": "aa:bb:cc:dd:ee:ff"}
+POST /api/report          {"kind": "markdown", "network_id": 1}
+POST /api/alerts/read     {"id": 3}            (omit id = mark all read)
+POST /api/speedtest       {"network_id": 1}
+```
+
+`POST /mcp` speaks JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) with
+tools: `get_status`, `list_devices`, `list_networks`, `list_events`,
+`list_alerts`, `scan_network`, `block_device`, `unblock_device`,
+`generate_report`, `run_speedtest` and `security_audit`. Every request is
+logged to the `api_log` table.
+
+## Data and privacy
+
+All state lives in `~/.fingtu` by default (override with `FINGTUI_HOME`, or
+the legacy alias `NETALERTZ_HOME`):
+
+| Path | Contents |
+| --- | --- |
+| `~/.fingtu/fingtu.db` | SQLite database: devices, events, scans, presence, schedules, alerts, reports, block rules, audits, speed tests, settings, API log |
+| `~/.fingtu/fingtu.log` | Rotating application log |
+| `~/.fingtu/exports/` | Generated reports and CSV exports |
+
+On first run, a legacy NetAlertZ database at `~/.netalertz/netalertz.db` is
+backed up to `*.v1.bak` and the new schema is created. Back up FingTUI by
+copying `fingtu.db`; there is no external service to restore.
+
+No telemetry leaves the machine unless you configure webhook, Telegram or
+SMTP notifications. The API binds to loopback only.
+
+## Themes
+
+Cycle with `F2`; the choice is saved in Settings. Palettes are dark, flat and
+high-contrast: `tokyo-night` (default), `matte-black`, `gruvbox`, `catppuccin`,
+`nord`, `everforest`, `kanagawa`, `rose-pine`, `hackerman`, `afterglow`.
+
+## Privileges & platform notes
+
+- **Linux** — blocking uses the `FINGTU` iptables chain via `sudo -n iptables`
+  (or root). Enable passwordless sudo for `iptables` or run as root; otherwise
+  the block fails with a clear permission message. Discovery needs no root for
+  nmap/ping/TCP probes; ARP/MAC quality improves with `nmap`/`arp-scan`.
+- **macOS** — blocking uses the `fingtu` `pfctl` anchor; `pfctl` requires root
+  (run with `sudo` or configure sudoers). Discovery uses `nmap`/ARP/ping.
+- **Windows** — blocking uses `netsh advfirewall` rules named `fingtu-<mac>`
+  and requires an Administrator terminal. Discovery uses `ping`, ARP cache
+  and optional `nmap`.
+- **Unsupported or unprivileged** — actions fail transparently in the UI/API;
+  the device is not marked blocked. Use `--demo` to explore block/unblock
+  behaviour safely.
 
 ## Project layout
 
 ```text
 netalertz/
+├── __init__.py         # FingTUI branding and version
 ├── cli.py              # argparse entry point
 ├── config.py           # paths, defaults, setting metadata
-├── db.py               # SQLite schema and queries
-├── engine.py           # discovery pipeline, events, presence, alerts, tools
-├── scanner.py          # arp-scan / nmap / fping / ARP-cache backends
-├── notifications.py    # in-app, webhook and Telegram delivery
+├── db.py               # SQLite schema, migrations and legacy backup
+├── engine.py           # discovery pipeline, monitoring, alerts, tools, reports, scheduler
+├── scanner.py          # nmap / arp-scan / fping / ARP / TCP discovery backends
+├── diagnostics.py      # ping, traceroute, DNS, TCP port scan, speed test
+├── access.py           # cross-platform block/unblock firewall adapters
+├── notifications.py    # in-app, desktop, webhook, Telegram, SMTP delivery
+├── api.py              # local REST API and MCP JSON-RPC server
 ├── demo.py             # demo dataset
 ├── utils.py            # networking, formatting, subprocess helpers
 └── tui/
-    ├── app.py          # shell, navigation, workers, timers
+    ├── app.py          # shell, navigation, workers, timers, themes
     ├── theme.tcss      # all layout and styling
-    ├── themes.py       # colour themes
-    ├── detail.py       # device detail modal
+    ├── themes.py       # colour palettes
+    ├── detail.py       # device detail screen
     ├── modals.py       # forms and confirmations
     ├── widgets.py      # sidebar, top bar, cards, footer
-    └── views/          # dashboard, devices, events, presence, network,
-                        # scanners, automations, notifications, settings,
-                        # logs, help
+    └── views/          # dashboard, devices, timeline, people, security,
+                        # tools, control, reports, networks, settings, help
 ```
 
 ## Troubleshooting
 
-**“No scan target”** — connect to a LAN or set `scan_subnets` manually in
-Settings. A VPN-only connection has no LAN to discover.
+**"No network configured" / no scan target** — add or activate a network in
+`9 Networks`, or set `Scan target` in Settings. A VPN-only connection may have
+no LAN to discover.
 
-**No hosts found** — verify the backend is installed (`nmap --version`,
-`fping -v`, `arp-scan --version`). Try `nmap` first; it is the most portable.
+**No hosts found** — check that `nmap`, `arp-scan` or `fping` is installed and
+on `PATH`. The pure-Python TCP sweep and ARP cache still work without them.
 
-**MAC addresses or vendors are missing** — non-root discovery may not expose
-layer-2 information. Run an ARP-based scan with appropriate privileges, or
-accept IP-keyed devices. Devices are still tracked and updated by IP.
+**MAC addresses or vendors are missing** — non-root ARP discovery may not
+expose layer-2 data on some platforms. Devices are still tracked by IP, and
+`nmap` or an elevated ARP scan improves recognition.
 
-**The UI looks cramped** — NetAlertZ adapts down to roughly 100×30. Below
-110 columns the sidebar collapses to an icon rail, and narrow layouts hide
-optional columns. Larger terminals show more detail; tables scroll horizontally
-when a table is wider than the available space.
+**Block/unblock says permission denied** — see Privileges above. FingTUI will
+not silently pretend the rule exists. Demo mode simulates it instead.
+
+**The UI looks cramped** — the layout is responsive: below wide sizes the
+sidebar collapses to a compact rail, and narrow/short terminals hide optional
+columns and panels. A terminal around 100×30 or larger is recommended.
 
 **Textual import errors** — use the project virtualenv (`.venv/bin/python`) or
 run `./run.sh`, which installs the pinned Textual version.
 
-**Reset everything** — stop the app and delete `~/.netalertz/netalertz.db`
-(or use `--reset-demo` to restore the demo dataset).
+**Reset everything** — stop the app and delete `~/.fingtu/fingtu.db`, or use
+`--reset-demo` to restore the demo dataset.
 
 ## Development
 
 ```bash
-python -m compileall netalertz
-python -m netalertz --demo --no-scan
+python3 -m compileall -q netalertz
+python3 -m netalertz --demo --no-scan
 ```
 
-The codebase is split into core logic (`engine`, `scanner`, `db`, `config`) and
-`netalertz/tui` presentation. Views subclass `BaseView` and
-implement `refresh_data()`; the shell in `tui/app.py` handles navigation,
-workers, periodic refresh and theming.
+The backend is split into data/engine modules (`engine`, `scanner`,
+`diagnostics`, `access`, `api`, `db`, `config`) and presentation under
+`netalertz/tui`. Views subclass `BaseView` and implement `refresh_data()`;
+`tui/app.py` handles navigation, workers, periodic refresh and theming.

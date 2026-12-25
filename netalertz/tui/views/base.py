@@ -2,32 +2,42 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical
+from textual.widgets import Static
 
 from ...engine import Engine
-from ..widgets import STATUS_COLORS, STATUS_GLYPHS, safe
+from ..widgets import safe
 
 
-def panel(title: str, note: str = "", classes: str = "") -> ComposeResult:
-    """Yield a consistent panel heading (used inside panels)."""
+def heading(title: str, note: str = "", classes: str = "") -> Static:
+    """Return a compact panel heading widget."""
     markup = f"[b]{safe(title)}[/]"
     if note:
         markup += f"  [dim]{safe(note)}[/]"
-    from textual.widgets import Static
+    return Static(markup, classes=f"panel-title {classes}".strip())
 
-    yield Static(markup, classes=f"panel-title {classes}".strip())
+
+def panel_header(title: str, note: str = "") -> ComposeResult:
+    """Yield a consistent panel heading (used inside panels)."""
+    yield heading(title, note)
 
 
 def table_cursor_key(table) -> str | None:
     """Return the row key under the cursor of a DataTable, if any."""
-    if table.row_count == 0:
+    if getattr(table, "row_count", 0) == 0:
         return None
     try:
         key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
     except Exception:
-        return None
+        try:
+            row = table.cursor_row
+            key = table.ordered_rows[row].key.value
+        except Exception:
+            return None
     return None if key is None else str(key)
 
 
@@ -36,36 +46,49 @@ def restore_table_cursor(table, key: str | None) -> None:
     if not key:
         return
     try:
-        table.move_cursor(row=table.get_row_index(key))
+        row = table.get_row_index(key)
+        if row >= 0:
+            table.move_cursor(row=row)
     except Exception:
-        # The row disappeared; keep the default cursor position.
         pass
 
 
-def status_cell(device: dict, label: bool = True) -> Text:
-    """Render a coloured status value for tables."""
-    status = str(device.get("status") or "offline")
-    color = STATUS_COLORS.get(status, "#94a3b8")
-    glyph = STATUS_GLYPHS.get(status, "○")
-    text = Text(f"{glyph} ", style=f"bold {color}")
-    if label:
-        text.append(status.title(), style=color)
-    return text
+def selected_row(table, rows: list[dict[str, Any]], key_field: str = "id") -> dict[str, Any] | None:
+    """Return the row dict matching the cursor of a table."""
+    key = table_cursor_key(table)
+    if key is None:
+        return None
+    for row in rows:
+        if str(row.get(key_field)) == key:
+            return row
+    try:
+        index = table.cursor_row
+        if 0 <= index < len(rows):
+            return rows[index]
+    except Exception:
+        pass
+    return None
 
 
-def device_title(device: dict) -> str:
-    """Return a compact human identity for a device."""
-    return str(device.get("name") or device.get("mac") or "unknown")
+def fmt_bool(value: Any, on: str = "on", off: str = "off") -> str:
+    """Render a truthy value with two short labels."""
+    return on if value else off
 
 
-def device_meta(device: dict) -> str:
-    """Return the secondary identity line (IP · MAC · vendor)."""
-    parts = [device.get("ip") or "no ip"]
-    if device.get("mac"):
-        parts.append(str(device["mac"]))
-    if device.get("vendor"):
-        parts.append(str(device["vendor"]))
-    return "  ·  ".join(parts)
+def styled(value: Any, color: str, bold: bool = False) -> Text:
+    """Return a Rich Text value with a colour."""
+    style = f"bold {color}" if bold else color
+    return Text("" if value is None else str(value), style=style)
+
+
+def color_for(level: str | None) -> str:
+    """Colour name for a risk/severity level (without importing app)."""
+    return {
+        "high": "#f7768e", "error": "#f7768e", "alert": "#f7768e",
+        "medium": "#e0af68", "warn": "#e0af68", "warning": "#e0af68",
+        "low": "#7dcfff", "info": "#7dcfff", "success": "#9ece6a",
+        "ok": "#9ece6a", "online": "#9ece6a", "offline": "#7f849c",
+    }.get(str(level or "info").lower(), "#7dcfff")
 
 
 class BaseView(Vertical):
@@ -82,24 +105,57 @@ class BaseView(Vertical):
 
     def on_mount(self) -> None:
         """Load data the first time the view is mounted."""
-        self.refresh_data()
+        try:
+            self.refresh_data()
+        except Exception as exc:  # never let a view break the app shell
+            self.notify(f"{self.nav_title or self.view_id} failed to load: {exc}", "error")
 
     def refresh_view(self) -> None:
         """Refresh data when the view becomes visible."""
         if self.is_mounted:
-            self.refresh_data()
+            try:
+                self.refresh_data()
+            except Exception as exc:
+                self.notify(f"Refresh failed: {exc}", "error")
 
     def refresh_data(self) -> None:
         """Override in subclasses to reload data."""
 
     def notify(self, message: str, severity: str = "information") -> None:
         """Show an app notification."""
-        self.app.notify(message, severity=severity)
+        try:
+            self.app.notify(message, severity=severity)
+        except Exception:
+            pass
+
+    def active_network_id(self) -> int | None:
+        """Id of the active workspace network, if any."""
+        net = self.engine.active_network()
+        try:
+            return int(net["id"]) if net else None
+        except (TypeError, ValueError, KeyError):
+            return None
 
     def focus_search(self, selector: str) -> None:
         """Focus a search field and select its contents."""
         from textual.widgets import Input
 
-        field = self.query_one(selector, Input)
+        try:
+            field = self.query_one(selector, Input)
+        except Exception:
+            return
         field.focus()
-        field.action_select_all()
+        try:
+            field.action_select_all()
+        except Exception:
+            pass
+
+    def refresh_chrome(self) -> None:
+        """Ask the app shell to refresh sidebar/topbar metadata."""
+        for name in ("refresh_sidebar", "update_topbar"):
+            method = getattr(self.app, name, None)
+            if callable(method):
+                try:
+                    method()
+                except Exception:
+                    pass

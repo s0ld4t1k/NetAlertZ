@@ -1,209 +1,390 @@
-"""SQLite storage layer.
+"""SQLite storage layer for FingTUI.
 
-NetAlertZ keeps a single portable database file. All timestamps are UTC and
-stored as ``YYYY-MM-DD HH:MM:SS`` text, which sorts lexicographically.
+Everything is local: one SQLite file holds inventory, networks, timelines,
+alerts, schedules, speed tests, security audits, reports, outages and more.
+Connections are shared between the TUI thread, the scheduler and the optional
+local API, so every operation is guarded by a re-entrant lock.
 """
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
-from contextlib import contextmanager
+import threading
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Sequence
+
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS networks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    cidr TEXT NOT NULL DEFAULT '',
+    gateway TEXT NOT NULL DEFAULT '',
+    iface TEXT NOT NULL DEFAULT '',
+    ssid TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '⌂',
+    workspace TEXT NOT NULL DEFAULT 'Personal',
+    role TEXT NOT NULL DEFAULT 'Owner',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    is_monitored INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT '',
+    last_scan_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS devices (
-    mac            TEXT PRIMARY KEY,
-    guid           TEXT NOT NULL,
-    name           TEXT NOT NULL DEFAULT '',
-    name_source    TEXT NOT NULL DEFAULT 'auto',
-    owner          TEXT NOT NULL DEFAULT '',
-    type           TEXT NOT NULL DEFAULT '',
-    vendor         TEXT NOT NULL DEFAULT '',
-    model          TEXT NOT NULL DEFAULT '',
-    group_name     TEXT NOT NULL DEFAULT '',
-    location       TEXT NOT NULL DEFAULT '',
-    site           TEXT NOT NULL DEFAULT '',
-    ssid           TEXT NOT NULL DEFAULT '',
-    vlan           TEXT NOT NULL DEFAULT '',
-    icon           TEXT NOT NULL DEFAULT '',
-    ip             TEXT NOT NULL DEFAULT '',
-    first_seen     TEXT,
-    last_seen      TEXT,
-    present        INTEGER NOT NULL DEFAULT 0,
-    archived       INTEGER NOT NULL DEFAULT 0,
-    favorite       INTEGER NOT NULL DEFAULT 0,
-    is_new         INTEGER NOT NULL DEFAULT 1,
-    scan_enabled   INTEGER NOT NULL DEFAULT 1,
-    static_ip      INTEGER NOT NULL DEFAULT 0,
-    can_sleep      INTEGER NOT NULL DEFAULT 0,
-    alert_down     INTEGER NOT NULL DEFAULT 1,
-    skip_repeated  INTEGER NOT NULL DEFAULT 0,
-    down_notified  INTEGER NOT NULL DEFAULT 0,
-    comments       TEXT NOT NULL DEFAULT '',
-    parent_mac     TEXT NOT NULL DEFAULT '',
-    parent_port    TEXT NOT NULL DEFAULT '',
-    parent_rel     TEXT NOT NULL DEFAULT '',
-    custom_props   TEXT NOT NULL DEFAULT '{}',
-    source         TEXT NOT NULL DEFAULT 'scan'
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    mac TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    hostname TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    vendor TEXT NOT NULL DEFAULT '',
+    brand TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    os_name TEXT NOT NULL DEFAULT '',
+    device_type TEXT NOT NULL DEFAULT 'unknown',
+    icon TEXT NOT NULL DEFAULT '▪',
+    first_seen TEXT NOT NULL DEFAULT '',
+    last_seen TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'offline',
+    is_new INTEGER NOT NULL DEFAULT 0,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    is_blocked INTEGER NOT NULL DEFAULT 0,
+    block_source TEXT NOT NULL DEFAULT '',
+    is_authorized INTEGER NOT NULL DEFAULT 1,
+    is_archived INTEGER NOT NULL DEFAULT 0,
+    owner TEXT NOT NULL DEFAULT 'Unassigned',
+    group_name TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    open_ports TEXT NOT NULL DEFAULT '[]',
+    services TEXT NOT NULL DEFAULT '{}',
+    risk_score INTEGER NOT NULL DEFAULT 0,
+    risk_level TEXT NOT NULL DEFAULT 'low',
+    last_scan_id INTEGER,
+    UNIQUE(network_id, mac)
 );
-CREATE INDEX IF NOT EXISTS idx_devices_ip ON devices(ip);
-CREATE INDEX IF NOT EXISTS idx_devices_present ON devices(present);
-CREATE INDEX IF NOT EXISTS idx_devices_parent ON devices(parent_mac);
+
+CREATE TABLE IF NOT EXISTS scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT '',
+    trigger TEXT NOT NULL DEFAULT 'manual',
+    method TEXT NOT NULL DEFAULT '',
+    hosts_found INTEGER NOT NULL DEFAULT 0,
+    new_devices INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running',
+    message TEXT NOT NULL DEFAULT ''
+);
 
 CREATE TABLE IF NOT EXISTS events (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    mac        TEXT NOT NULL DEFAULT '',
-    ip         TEXT NOT NULL DEFAULT '',
-    type       TEXT NOT NULL,
-    info       TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    pending    INTEGER NOT NULL DEFAULT 0
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    device_id INTEGER,
+    kind TEXT NOT NULL DEFAULT 'info',
+    severity TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    read INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    device_id INTEGER,
+    kind TEXT NOT NULL DEFAULT 'system',
+    severity TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    read INTEGER NOT NULL DEFAULT 0,
+    acknowledged INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS presence_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL,
+    started_at TEXT NOT NULL DEFAULT '',
+    ended_at TEXT NOT NULL DEFAULT '',
+    minutes INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS people (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL DEFAULT 'Resident',
+    color TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    device_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT 'pause',
+    start_time TEXT NOT NULL DEFAULT '22:00',
+    end_time TEXT NOT NULL DEFAULT '07:00',
+    days TEXT NOT NULL DEFAULT 'mon,tue,wed,thu,fri,sat,sun',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS speed_tests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL DEFAULT '',
+    download_mbps REAL NOT NULL DEFAULT 0,
+    upload_mbps REAL NOT NULL DEFAULT 0,
+    ping_ms REAL NOT NULL DEFAULT 0,
+    jitter_ms REAL NOT NULL DEFAULT 0,
+    server TEXT NOT NULL DEFAULT '',
+    isp TEXT NOT NULL DEFAULT '',
+    rating TEXT NOT NULL DEFAULT '',
+    grade TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    error TEXT NOT NULL DEFAULT '',
+    trigger TEXT NOT NULL DEFAULT 'manual'
+);
+
+CREATE TABLE IF NOT EXISTS security_audits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL DEFAULT '',
+    risk_score INTEGER NOT NULL DEFAULT 0,
+    risk_level TEXT NOT NULL DEFAULT 'low',
+    grade TEXT NOT NULL DEFAULT 'A',
+    findings TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    router TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS camera_scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL DEFAULT '',
+    cameras_found INTEGER NOT NULL DEFAULT 0,
+    suspected INTEGER NOT NULL DEFAULT 0,
+    findings TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    kind TEXT NOT NULL DEFAULT 'markdown',
+    title TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    meta TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS outages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    kind TEXT NOT NULL DEFAULT 'internet',
+    started_at TEXT NOT NULL DEFAULT '',
+    ended_at TEXT NOT NULL DEFAULT '',
+    duration_seconds INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'Member',
+    created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS block_rules (
+    mac TEXT PRIMARY KEY,
+    ip TEXT NOT NULL DEFAULT '',
+    backend TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS api_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT '',
+    method TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    status INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_devices_network ON devices(network_id);
+CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status);
 CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
-CREATE INDEX IF NOT EXISTS idx_events_mac ON events(mac);
-
-CREATE TABLE IF NOT EXISTS presence (
-    mac     TEXT NOT NULL,
-    bucket  TEXT NOT NULL,
-    samples INTEGER NOT NULL DEFAULT 0,
-    online  INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (mac, bucket)
-);
-CREATE INDEX IF NOT EXISTS idx_presence_bucket ON presence(bucket);
-
-CREATE TABLE IF NOT EXISTS sessions (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    mac           TEXT NOT NULL,
-    ip            TEXT NOT NULL DEFAULT '',
-    connected_at  TEXT NOT NULL,
-    disconnected_at TEXT,
-    info          TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_sessions_mac ON sessions(mac, connected_at);
-
-CREATE TABLE IF NOT EXISTS scan_runs (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at  TEXT NOT NULL,
-    finished_at TEXT,
-    trigger     TEXT NOT NULL DEFAULT 'manual',
-    found       INTEGER NOT NULL DEFAULT 0,
-    new_devices INTEGER NOT NULL DEFAULT 0,
-    online      INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL DEFAULT 'running',
-    message     TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_scan_runs_started ON scan_runs(started_at);
-
-CREATE TABLE IF NOT EXISTS notifications (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    level      TEXT NOT NULL DEFAULT 'info',
-    content    TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    read       INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
-
-CREATE TABLE IF NOT EXISTS logs (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    level      TEXT NOT NULL DEFAULT 'INFO',
-    message    TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_logs_created ON logs(created_at);
-
-CREATE TABLE IF NOT EXISTS workflows (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    name         TEXT NOT NULL,
-    enabled      INTEGER NOT NULL DEFAULT 1,
-    trigger      TEXT NOT NULL DEFAULT 'new_device',
-    field        TEXT NOT NULL DEFAULT '',
-    operator     TEXT NOT NULL DEFAULT 'equals',
-    value        TEXT NOT NULL DEFAULT '',
-    action_field TEXT NOT NULL DEFAULT '',
-    action_value TEXT NOT NULL DEFAULT '',
-    created_at   TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS device_history (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    mac        TEXT NOT NULL,
-    field      TEXT NOT NULL,
-    old_value  TEXT,
-    new_value  TEXT,
-    changed_by TEXT NOT NULL DEFAULT 'USER',
-    changed_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_history_mac ON device_history(mac, changed_at);
+CREATE INDEX IF NOT EXISTS idx_events_network ON events(network_id);
+CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_device ON presence_sessions(device_id);
+CREATE INDEX IF NOT EXISTS idx_scans_network ON scans(network_id);
 """
+
+# Tables that only existed in the NetAlertZ 1.x schema.
+LEGACY_TABLES = {
+    "settings",
+    "networks",
+    "devices",
+    "scans",
+    "events",
+    "alerts",
+    "presence_sessions",
+    "people",
+    "schedules",
+    "speed_tests",
+    "security_audits",
+    "camera_scans",
+    "reports",
+    "outages",
+    "members",
+    "api_log",
+    "block_rules",
+    "notifications",
+    "workflows",
+    "device_history",
+    "presence",
+    "device_meta",
+    "app_settings",
+    "scan_runs",
+    "automations",
+}
 
 
 class Database:
-    """Thin connection wrapper with dict rows and safe transactions."""
+    """Thread-safe SQLite wrapper."""
 
     def __init__(self, path: str | Path) -> None:
-        self.path = str(path)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.init()
+        self.path = Path(path).expanduser()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._backup_legacy_file()
+        self.conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=15)
+        self.conn.row_factory = sqlite3.Row
+        self._configure()
+        self._ensure_schema()
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        """Open a short-lived connection with sensible pragmas."""
-        con = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA busy_timeout=5000")
-        con.execute("PRAGMA foreign_keys=ON")
-        try:
-            yield con
-            con.commit()
-        except Exception:
-            con.rollback()
-            raise
-        finally:
-            con.close()
-
-    def init(self) -> None:
-        """Create the schema and enable WAL mode."""
-        with self.connect() as con:
-            con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA)
-
-    def q(self, sql: str, params: tuple | list = ()) -> list[dict[str, Any]]:
-        """Run a read query and return rows as dictionaries."""
-        with self.connect() as con:
-            rows = con.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
-
-    def q1(self, sql: str, params: tuple | list = ()) -> dict[str, Any] | None:
-        """Run a read query and return the first row or None."""
-        rows = self.q(sql, params)
-        return rows[0] if rows else None
-
-    def scalar(self, sql: str, params: tuple | list = (), default: Any = None) -> Any:
-        """Return the first column of the first row."""
-        with self.connect() as con:
-            row = con.execute(sql, params).fetchone()
-        return row[0] if row is not None else default
-
-    def x(self, sql: str, params: tuple | list = ()) -> int:
-        """Run a write statement and return lastrowid (or rowcount)."""
-        with self.connect() as con:
-            cur = con.execute(sql, params)
-            return int(cur.lastrowid or cur.rowcount or 0)
-
-    def xmany(self, sql: str, rows: list[tuple]) -> None:
-        """Run a write statement for many parameter sets in one transaction."""
-        if not rows:
+    # ----------------------------------------------------------------- setup
+    def _backup_legacy_file(self) -> None:
+        """Copy a NetAlertZ 1.x database before resetting incompatible tables."""
+        if not self.path.exists() or self.path.stat().st_size == 0:
             return
-        with self.connect() as con:
-            con.executemany(sql, rows)
+        try:
+            probe = sqlite3.connect(str(self.path))
+            try:
+                tables = {
+                    row[0]
+                    for row in probe.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                if "devices" not in tables:
+                    return
+                cols = {row[1] for row in probe.execute("PRAGMA table_info(devices)").fetchall()}
+                if "network_id" in cols and "device_type" in cols:
+                    return
+            finally:
+                probe.close()
+            backup = self.path.with_suffix(self.path.suffix + ".v1.bak")
+            if not backup.exists():
+                shutil.copy2(self.path, backup)
+            # Remove legacy tables so a clean schema can be installed.
+            conn = sqlite3.connect(str(self.path))
+            try:
+                for table in tables:
+                    if table.startswith("sqlite_"):
+                        continue
+                    conn.execute(f'DROP TABLE IF EXISTS "{table}"')
+                conn.commit()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            # A corrupt or unreadable file is moved aside rather than crashing.
+            try:
+                self.path.replace(self.path.with_suffix(self.path.suffix + ".corrupt"))
+            except OSError:
+                pass
 
-    def execute_script(self, sql: str) -> None:
-        """Execute multiple statements."""
-        with self.connect() as con:
-            con.executescript(sql)
+    def _configure(self) -> None:
+        with self._lock:
+            try:
+                self.conn.execute("PRAGMA journal_mode=WAL")
+                self.conn.execute("PRAGMA synchronous=NORMAL")
+                self.conn.execute("PRAGMA busy_timeout=15000")
+                self.conn.execute("PRAGMA foreign_keys=ON")
+            except sqlite3.Error:
+                pass
+
+    def _ensure_schema(self) -> None:
+        with self._lock:
+            self.conn.executescript(SCHEMA)
+            self.conn.commit()
+            version = self.scalar("SELECT value FROM settings WHERE key='schema_version'")
+            if str(version) != str(SCHEMA_VERSION):
+                self.x(
+                    "INSERT INTO settings(key, value) VALUES ('schema_version', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (str(SCHEMA_VERSION),),
+                )
+
+    # --------------------------------------------------------------- queries
+    def q(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> list[dict[str, Any]]:
+        """Run a SELECT and return a list of dictionaries."""
+        with self._lock:
+            cursor = self.conn.execute(sql, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def one(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> dict[str, Any] | None:
+        """Run a SELECT and return the first row or ``None``."""
+        with self._lock:
+            cursor = self.conn.execute(sql, params)
+            row = cursor.fetchone()
+            return dict(row) if row is not None else None
+
+    def scalar(self, sql: str, params: Sequence[Any] | dict[str, Any] = (), default: Any = None) -> Any:
+        """Run a SELECT and return the first column of the first row."""
+        with self._lock:
+            cursor = self.conn.execute(sql, params)
+            row = cursor.fetchone()
+            if row is None:
+                return default
+            value = row[0] if not isinstance(row, sqlite3.Row) else row[0]
+            return default if value is None else value
+
+    def x(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> int:
+        """Execute a write statement, commit, and return ``lastrowid``."""
+        with self._lock:
+            cursor = self.conn.execute(sql, params)
+            self.conn.commit()
+            return int(cursor.lastrowid or 0)
+
+    def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> int:
+        """Execute a write statement for many rows and commit."""
+        with self._lock:
+            cursor = self.conn.executemany(sql, list(rows))
+            self.conn.commit()
+            return int(cursor.rowcount or 0)
+
+    def table_columns(self, table: str) -> list[str]:
+        """Return column names for a table."""
+        with self._lock:
+            return [row[1] for row in self.conn.execute(f'PRAGMA table_info("{table}")').fetchall()]
+
+    def close(self) -> None:
+        """Close the connection."""
+        with self._lock:
+            try:
+                self.conn.commit()
+                self.conn.close()
+            except sqlite3.Error:
+                pass

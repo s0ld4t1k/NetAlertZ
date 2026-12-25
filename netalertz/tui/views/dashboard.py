@@ -1,213 +1,290 @@
-"""Dashboard: live KPIs, presence trend, recent activity and attention list."""
+"""Dashboard: workspace overview, KPIs, alerts, health and outages."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from typing import Any
 
+from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, DataTable, Sparkline, Static
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, DataTable, Static
 
 from ...engine import Engine
-from ...utils import local_ts
-from ..widgets import StatCard, event_text, safe
-from .base import BaseView, status_cell
+from ..widgets import StatCard, event_text, safe, status_text
+from .base import BaseView
 
 
 class DashboardView(BaseView):
-    """High-level overview of the whole network."""
+    """At-a-glance state of the active workspace."""
 
     view_id = "dashboard"
     nav_title = "Dashboard"
-    nav_subtitle = "live network intelligence"
+    nav_subtitle = "network overview · health · latest alerts"
 
-    BINDINGS = [
-        ("s", "scan", "Scan"),
-        ("r", "refresh", "Refresh"),
-    ]
+    def __init__(self, engine: Engine) -> None:
+        super().__init__(engine)
+        self._alerts: list[dict[str, Any]] = []
+        self._events: list[dict[str, Any]] = []
 
     def compose(self) -> ComposeResult:
-        """Compose the dashboard grid."""
+        """Compose header, KPI cards, alerts/health and activity/outages."""
         with Horizontal(id="dash-head"):
             with Vertical(id="dash-head-text"):
-                yield Static("Network overview", id="dash-headline")
-                yield Static("", id="dash-summary")
-            yield Button("Run scan  [b]s[/]", id="dash-scan", variant="primary")
-        with Horizontal(id="stat-row"):
-            yield StatCard("Devices", "0", "in inventory", "primary", id="stat-total")
-            yield StatCard("Online", "0", "responding now", "success", id="stat-online")
-            yield StatCard("Offline", "0", "not seen recently", "muted", id="stat-offline")
-            yield StatCard("Down", "0", "past threshold", "error", id="stat-down")
-            yield StatCard("Sleeping", "0", "known sleepy devices", "warning", id="stat-sleeping")
-            yield StatCard("Alerts", "0", "unread notifications", "secondary", id="stat-alerts")
+                yield Static("", id="dash-headline", markup=True)
+                yield Static("", id="dash-summary", markup=True)
+            yield Button("Scan now  s", id="dash-scan", variant="primary")
+        with Horizontal(id="dash-stats"):
+            yield StatCard("Devices", "0", id="stat-devices")
+            yield StatCard("Online", "0", note="currently connected", tone="success", id="stat-online")
+            yield StatCard("Alerts", "0", id="stat-alerts", tone="error")
+            yield StatCard("Risk", "0", id="stat-risk", tone="warning")
+            yield StatCard("Speed", "—", id="stat-speed", tone="secondary")
         with Horizontal(id="dash-mid"):
-            with Vertical(classes="panel", id="presence-panel"):
-                yield Static("[b]Network presence[/]  [dim]last 24 hours[/]", classes="panel-title")
-                yield Sparkline([], id="presence-spark")
-                yield Static("", id="presence-meta")
-                yield Static("", id="presence-legend")
-            with Vertical(classes="panel", id="scan-panel"):
-                yield Static("[b]Scan history[/]  [dim]latest runs[/]", classes="panel-title")
-                yield DataTable(id="scan-table", zebra_stripes=True, cursor_type="row")
+            with Vertical(id="dash-alerts-panel", classes="panel"):
+                yield Static("LATEST ALERTS  [dim]· Enter marks read[/]", classes="panel-title")
+                yield DataTable(id="dash-alerts", cursor_type="row", zebra_stripes=True)
+            with Vertical(id="dash-health-panel", classes="panel"):
+                yield Static("NETWORK HEALTH", classes="panel-title")
+                yield Static("", id="dash-health", markup=True)
         with Horizontal(id="dash-bottom"):
-            with Vertical(classes="panel", id="activity-panel"):
-                yield Static("[b]Recent activity[/]  [dim]events newest first[/]", classes="panel-title")
-                yield DataTable(id="dash-events", zebra_stripes=True, cursor_type="row")
-            with Vertical(classes="panel", id="attention-panel"):
-                yield Static("[b]Needs attention[/]  [dim]down · new · offline[/]", classes="panel-title")
-                yield DataTable(id="attention-table", zebra_stripes=True, cursor_type="row")
+            with Vertical(id="dash-activity-panel", classes="panel"):
+                yield Static("RECENT ACTIVITY", classes="panel-title")
+                yield DataTable(id="dash-activity", cursor_type="row", zebra_stripes=True)
+            with Vertical(id="dash-outages-panel", classes="panel"):
+                yield Static("OUTAGES & SCHEDULES", classes="panel-title")
+                yield DataTable(id="dash-outages", cursor_type="row", zebra_stripes=True)
 
     def on_mount(self) -> None:
-        """Prepare tables then load data."""
-        scans = self.query_one("#scan-table", DataTable)
-        for label, width in (("When", 12), ("Found", 5), ("New", 4), ("State", 7)):
-            scans.add_column(label, width=width)
-        events = self.query_one("#dash-events", DataTable)
-        for label, width in (("Time", 12), ("Type", 12), ("Device", 15), ("Detail", 14)):
-            events.add_column(label, width=width)
-        attention = self.query_one("#attention-table", DataTable)
-        for label, width in (("State", 9), ("Device", 13), ("Detail", 12)):
-            attention.add_column(label, width=width)
+        """Prepare tables then load the dashboard."""
+        alerts = self.query_one("#dash-alerts", DataTable)
+        alerts.add_column("When", width=14)
+        alerts.add_column("Sev", width=7)
+        alerts.add_column("Title", width=24)
+        alerts.add_column("Read", width=4)
+        activity = self.query_one("#dash-activity", DataTable)
+        activity.add_column("When", width=14)
+        activity.add_column("Event", width=14)
+        activity.add_column("Device", width=18)
+        activity.add_column("Title", width=None)
+        outages = self.query_one("#dash-outages", DataTable)
+        outages.add_column("Kind", width=9)
+        outages.add_column("When", width=14)
+        outages.add_column("Duration", width=10)
+        outages.add_column("State", width=None)
         super().on_mount()
 
     def refresh_data(self) -> None:
-        """Reload every dashboard widget."""
-        data = self.engine.dashboard_data()
-        counts = data["counts"]
-        now = datetime.now()
-        greeting = "Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening"
-        target = ", ".join(data["targets"]) or "no target detected"
-        self.query_one("#dash-headline", Static).update(f"{greeting} — here is your network")
-        self.query_one("#dash-summary", Static).update(
-            f"[dim]{safe(target)}[/]  ·  [dim]{safe(data['method'])} discovery[/]  ·  "
-            f"[b]{counts.get('online', 0)}[/] [dim]of[/] [b]{counts.get('total', 0)}[/] [dim]devices online[/]"
-        )
+        """Reload overview aggregates from the engine."""
+        net = self.engine.active_network()
+        net_id = int(net["id"]) if net else None
+        dash = self.engine.dashboard(net_id)
+        counts = dash.get("counts") or {}
+        alerts = dash.get("recent_alerts") or []
+        events = dash.get("recent_events") or []
+        outages = dash.get("outages") or []
+        self._alerts = alerts
+        self._events = events
 
-        self.query_one("#stat-total", StatCard).update_stat(counts.get("total", 0), f"{counts.get('archived', 0)} archived")
-        self.query_one("#stat-online", StatCard).update_stat(counts.get("online", 0), f"{counts.get('favorites', 0)} favourites")
-        self.query_one("#stat-offline", StatCard).update_stat(counts.get("offline", 0), "missed last scan")
-        self.query_one("#stat-down", StatCard).update_stat(counts.get("down", 0), "alert threshold hit")
-        self.query_one("#stat-sleeping", StatCard).update_stat(counts.get("sleeping", 0), "down alerts suppressed")
-        self.query_one("#stat-alerts", StatCard).update_stat(data["unread"], "in-app alerts")
-
-        series = data["series"]
-        spark = self.query_one("#presence-spark", Sparkline)
-        spark.data = [float(row.get("devices") or 0) for row in series] or [0.0]
-        average = sum(float(row.get("devices") or 0) for row in series) / max(len(series), 1)
-        peak = max((int(row.get("devices") or 0) for row in series), default=0)
-        sampled = int(sum(int(row.get("tracked") or 0) for row in series))
-        self.query_one("#presence-meta", Static).update(
-            f"[b]{average:.1f}[/] [dim]avg devices / hour[/]    "
-            f"[b]{peak}[/] [dim]peak[/]    [b]{sampled:,}[/] [dim]samples[/]"
-        )
-        self.query_one("#presence-legend", Static).update(
-            "[#34d399]▬ online[/]   [#94a3b8]▬ offline[/]   "
-            "[dim]per scan[/]"
-        )
-
-        scans = self.query_one("#scan-table", DataTable)
-        scans.clear()
-        for run in data["scans"]:
-            status = str(run.get("status") or "running")
-            style = {"ok": "#34d399", "error": "#fb7185", "running": "#22d3ee"}.get(status, "#94a3b8")
-            state = {"ok": "OK", "error": "ERR", "running": "RUN"}.get(status, status[:3].upper())
-            scans.add_row(
-                local_ts(run.get("started_at")),
-                str(run.get("found") or 0),
-                str(run.get("new_devices") or 0),
-                Text(state, style=f"bold {style}"),
-                key=f"scan-{run.get('id')}",
-            )
-
-        narrow = self.app.size.width < 132
-        events = self.query_one("#dash-events", DataTable)
-        events.clear(columns=True)
-        if narrow:
-            for label, width in (("Time", 12), ("Device", 16), ("Detail", 13)):
-                events.add_column(label, width=width)
-        else:
-            for label, width in (("Time", 12), ("Type", 12), ("Device", 15), ("Detail", 14)):
-                events.add_column(label, width=width)
-        for event in data["events"]:
-            cells = [
-                local_ts(event.get("created_at")),
-                safe(event.get("device_name") or event.get("mac") or "system"),
-                safe(str(event.get("info") or "")[:80]),
+        # Header
+        network = dash.get("network") or {}
+        if network:
+            headline = f"[b]{escape(str(network.get('name') or 'Network'))}[/]  [dim]{escape(str(network.get('cidr') or 'no CIDR'))}[/]"
+            bits = [
+                f"gateway {escape(str(network.get('gateway') or '—'))}",
+                f"workspace {escape(str(network.get('workspace') or 'Personal'))}",
+                f"role {escape(str(network.get('role') or 'Owner'))}",
             ]
-            if not narrow:
-                cells.insert(1, event_text(str(event.get("type") or "")))
-            events.add_row(
-                *cells, key=f"event-{event.get('id') or event.get('mac') or 'event'}"
-            )
-
-        attention = self.query_one("#attention-table", DataTable)
-        attention.clear(columns=True)
-        if narrow:
-            for label, width in (("State", 9), ("Device", 9), ("Detail", 8)):
-                attention.add_column(label, width=width)
+            if network.get("is_monitored"):
+                bits.append("monitored")
+            summary = "  ·  ".join(bits)
         else:
-            for label, width in (("State", 9), ("Device", 13), ("Detail", 12)):
-                attention.add_column(label, width=width)
-        # A device can match several buckets (e.g. new AND offline), so merge
-        # them while keeping the most urgent status per MAC and avoiding
-        # duplicate row keys.
-        rank = {"down": 0, "new": 1, "offline": 2}
-        merged: dict[str, dict] = {}
-        for row in (
-            self.engine.list_devices(status="down", limit=20)
-            + self.engine.list_devices(status="new", limit=20)
-            + self.engine.list_devices(status="offline", limit=20)
-        ):
-            key = str(row.get("mac") or "")
-            if not key:
-                continue
-            current = merged.get(key)
-            if current is None or rank.get(row.get("status", ""), 3) < rank.get(
-                current.get("status", ""), 3
-            ):
-                merged[key] = row
-        rows = sorted(
-            merged.values(), key=lambda row: rank.get(row.get("status", ""), 3)
+            headline = "[b]No network configured[/]"
+            summary = "Add a network from the Networks view to get started."
+        self.query_one("#dash-headline", Static).update(headline)
+        self.query_one("#dash-summary", Static).update(summary)
+
+        # KPI cards
+        self.query_one("#stat-devices", StatCard).update_stat(
+            str(counts.get("total", 0)),
+            f"{counts.get('online', 0)} online · {counts.get('offline', 0)} offline",
         )
-        for device in rows[:8]:
-            detail = device.get("ip") or device.get("mac") or ""
-            if device.get("status") == "down":
-                detail = f"missing since {device.get('last_seen_human')}"
-            elif device.get("status") == "new":
-                detail = f"first seen {device.get('last_seen_human')}"
-            attention.add_row(
-                status_cell(device),
-                safe(device.get("name") or device.get("mac")),
-                safe(detail),
-                key=str(device.get("mac")),
+        self.query_one("#stat-online", StatCard).update_stat(
+            str(counts.get("online", 0)),
+            f"{counts.get('new', 0)} new · {counts.get('blocked', 0)} blocked",
+        )
+        alerts_card = self.query_one("#stat-alerts", StatCard)
+        alerts_card.update_stat(
+            str(dash.get("unread_alerts", 0)),
+            "unread alerts" if dash.get("unread_alerts") else "all clear",
+        )
+        alerts_card.set_class(True, "tone-error" if dash.get("unread_alerts") else "tone-success")
+        alerts_card.set_class(False, "tone-success" if dash.get("unread_alerts") else "tone-error")
+        risk_total = int(counts.get("high_risk", 0)) + int(counts.get("medium_risk", 0))
+        risk_card = self.query_one("#stat-risk", StatCard)
+        risk_card.update_stat(
+            str(risk_total),
+            f"{counts.get('high_risk', 0)} high · {counts.get('medium_risk', 0)} medium",
+        )
+        latest_audit = dash.get("latest_audit")
+        risk_note = (
+            f"grade {latest_audit.get('grade') or '?'} · router {latest_audit.get('risk_level') or '?'}"
+            if latest_audit else "no audit yet"
+        )
+        risk_card.update_stat(str(risk_total), risk_note) if latest_audit else None
+        speed = dash.get("latest_speed_test")
+        speed_card = self.query_one("#stat-speed", StatCard)
+        if speed:
+            speed_card.update_stat(
+                f"{float(speed.get('download_mbps') or 0):.0f}↓",
+                f"{float(speed.get('upload_mbps') or 0):.0f}↑ Mbps · ping {float(speed.get('ping_ms') or 0):.0f} ms",
             )
-        if not rows:
-            attention.add_row(
-                Text("✓", style="bold #34d399"),
-                Text("Everything looks quiet", style="bold"),
-                Text("no down, new or stale devices", style="dim"),
-                key="none",
+        else:
+            speed_card.update_stat("—", "run one in Tools")
+
+        # Alerts table
+        table = self.query_one("#dash-alerts", DataTable)
+        table.clear()
+        for alert in alerts:
+            sev = str(alert.get("severity") or "info")
+            table.add_row(
+                Text(str(alert.get("ago") or alert.get("when") or "—"), style="dim"),
+                Text(sev.title(), style=f"bold {self._sev_color(sev)}"),
+                str(alert.get("title") or "—"),
+                "•" if not alert.get("read") else "✓",
+                key=str(alert.get("id")),
             )
+        if not alerts:
+            table.add_row("—", "—", "No alerts yet", "", key="none")
+
+        # Activity table
+        activity = self.query_one("#dash-activity", DataTable)
+        activity.clear()
+        for event in events[:8]:
+            activity.add_row(
+                Text(str(event.get("ago") or event.get("when") or "—"), style="dim"),
+                event_text(str(event.get("kind") or "")),
+                str(event.get("device_name") or "—"),
+                str(event.get("title") or ""),
+                key=str(event.get("id")),
+            )
+        if not events:
+            activity.add_row("—", Text("—", style="dim"), "—", "No activity recorded yet", key="none")
+
+        # Outages and schedules
+        outages_table = self.query_one("#dash-outages", DataTable)
+        outages_table.clear()
+        for outage in outages[:4]:
+            state = "active" if outage.get("active") else "closed"
+            outages_table.add_row(
+                str(outage.get("kind") or "link").title(),
+                Text(str(outage.get("ago") or "—"), style="dim"),
+                str(outage.get("duration_text") or "—"),
+                Text(state, style="bold #f7768e" if outage.get("active") else "dim"),
+                key=f"outage-{outage.get('id')}",
+            )
+        active_schedules = dash.get("active_schedules") or []
+        for sched in active_schedules[:4]:
+            outages_table.add_row(
+                "schedule",
+                Text("now", style="dim"),
+                f"{sched.get('action') or ''}",
+                Text(f"{sched.get('name') or ''} → {sched.get('target') or 'All devices'}", style="bold #bb9af7"),
+                key=f"schedule-{sched.get('id')}",
+            )
+        if not outages and not active_schedules:
+            outages_table.add_row("—", "—", "—", "No outages or active schedules", key="none")
+
+        # Health summary
+        scan = dash.get("last_scan") or {}
+        api = self.engine.api_status()
+        sched_state = self.engine._monitoring_state() if hasattr(self.engine, "_monitoring_state") else {}
+        if not sched_state:
+            sched_state = {
+                "enabled": self.engine.settings.get_bool("monitor_enabled", True),
+                "interval": self.engine.settings.get_int("monitor_interval", 60),
+                "scheduler_running": False,
+            }
+        method = self.engine.scanner.effective_method()
+        lines = [
+            f"[dim]scan method[/]   [#7dcfff]{escape(str(method))}[/]",
+            f"[dim]scheduler[/]    {'[#9ece6a]running[/]' if sched_state.get('running') or sched_state.get('scheduler_running') else ('[#9ece6a]enabled[/]' if sched_state.get('enabled') else '[dim]paused[/]')}   [dim]every {sched_state.get('interval', '—')}s[/]",
+        ]
+        if scan:
+            lines.append(
+                f"[dim]last scan[/]    {escape(str(scan.get('ago') or '—'))}  "
+                f"[dim]· {scan.get('hosts_found', 0)} hosts · {scan.get('new_devices', 0)} new[/]"
+            )
+        else:
+            lines.append("[dim]last scan[/]    never")
+        lines.append(
+            f"[dim]monitoring[/]   {escape(str(counts.get('online', 0)))} online · "
+            f"{escape(str(counts.get('offline', 0)))} offline"
+        )
+        audit = dash.get("latest_audit")
+        lines.append(
+            "[dim]router audit[/] "
+            + (
+                f"[{self._sev_color(str(audit.get('risk_level') or 'low'))}]"
+                f"grade {escape(str(audit.get('grade') or '?'))} · {escape(str(audit.get('risk_level') or 'low'))}[/]"
+                if audit else "[dim]not run yet[/]"
+            )
+        )
+        cameras = dash.get("camera_findings", 0)
+        lines.append(
+            f"[dim]cameras[/]      {counts.get('cameras', 0)} known · "
+            + (f"[#f7768e]{cameras} need review[/]" if cameras else "[#9ece6a]none suspicious[/]")
+        )
+        lines.append(
+            f"[dim]local API[/]    "
+            + (f"[#9ece6a]on[/] [dim]{escape(str(api.get('url')))}[/]" if api.get("running") else "[dim]off[/]")
+        )
+        access = dash.get("access") or {}
+        if access:
+            lines.append(
+                f"[dim]firewall[/]     {escape(str(access.get('backend') or 'unknown'))} · "
+                + ("[#e0af68]demo mode[/]" if access.get("simulated") or access.get("demo_mode") else "[dim]live rules[/]")
+            )
+        self.query_one("#dash-health", Static).update("\n".join(lines))
+
+        try:
+            button = self.query_one("#dash-scan", Button)
+            button.disabled = bool(dash.get("scanning"))
+            button.label = "Scanning…" if dash.get("scanning") else "Scan now  s"
+        except Exception:
+            pass
+
+    @staticmethod
+    def _sev_color(sev: str) -> str:
+        return {
+            "error": "#f7768e", "critical": "#f7768e", "warning": "#e0af68",
+            "warn": "#e0af68", "info": "#7dcfff", "low": "#7dcfff",
+            "success": "#9ece6a", "high": "#f7768e", "medium": "#e0af68",
+        }.get(sev.lower(), "#7dcfff")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Trigger a scan from the hero button."""
+        """Run a scan from the dashboard button."""
         if event.button.id == "dash-scan":
+            event.stop()
             self.action_scan()
 
     def action_scan(self) -> None:
-        """Ask the application to start discovery."""
-        self.app.start_scan()
-
-    def action_refresh(self) -> None:
-        """Reload dashboard data."""
+        """Trigger a background scan."""
+        starter = getattr(self.app, "start_scan", None)
+        if callable(starter):
+            starter()
+        else:
+            started = self.engine.scan_async(trigger="manual")
+            self.notify("Discovery scan started" if started else "A scan is already running",
+                        "information" if started else "warning")
         self.refresh_data()
-        self.notify("Dashboard refreshed")
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        """Open the selected device."""
+        """Mark an alert read when selected in the dashboard list."""
+        if event.data_table.id != "dash-alerts":
+            return
         key = str(event.row_key.value or "")
-        if key and not key.startswith(("scan-", "event-")) and key != "none":
-            self.app.open_device(key)
-        elif key.startswith("event-"):
-            self.app.open_device(key.removeprefix("event-"))
+        if key.isdigit():
+            self.engine.mark_alert_read(int(key))
+            self.refresh_data()
+            self.refresh_chrome()

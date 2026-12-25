@@ -1,4 +1,4 @@
-"""Reusable TUI widgets: navigation rows, stat cards and status helpers."""
+"""Reusable FingTUI widgets: navigation rows, stat cards and status helpers."""
 
 from __future__ import annotations
 
@@ -12,26 +12,16 @@ from textual.message import Message
 from textual.widgets import Button, Input, Label, Select, Static, Switch, TextArea
 
 STATUS_COLORS = {
-    "online": "#34d399",
-    "offline": "#94a3b8",
-    "down": "#fb7185",
-    "sleeping": "#fbbf24",
-    "archived": "#a78bfa",
-    "new": "#22d3ee",
-    "ok": "#34d399",
-    "error": "#fb7185",
-    "running": "#22d3ee",
-}
-
-LEVEL_COLORS = {
-    "alert": "#fb7185",
-    "warn": "#fbbf24",
-    "success": "#34d399",
-    "info": "#7dd3fc",
-    "ERROR": "#fb7185",
-    "WARN": "#fbbf24",
-    "INFO": "#7dd3fc",
-    "DEBUG": "#64748b",
+    "online": "#9ece6a",
+    "offline": "#7f849c",
+    "down": "#f7768e",
+    "sleeping": "#e0af68",
+    "archived": "#bb9af7",
+    "new": "#7dcfff",
+    "blocked": "#f7768e",
+    "ok": "#9ece6a",
+    "error": "#f7768e",
+    "running": "#7dcfff",
 }
 
 STATUS_GLYPHS = {
@@ -40,6 +30,51 @@ STATUS_GLYPHS = {
     "down": "▼",
     "sleeping": "◐",
     "archived": "▣",
+    "blocked": "⊘",
+    "new": "✦",
+}
+
+LEVEL_COLORS = {
+    "alert": "#f7768e",
+    "error": "#f7768e",
+    "warn": "#e0af68",
+    "warning": "#e0af68",
+    "high": "#f7768e",
+    "medium": "#e0af68",
+    "low": "#7dcfff",
+    "success": "#9ece6a",
+    "info": "#7dcfff",
+    "ERROR": "#f7768e",
+    "WARN": "#e0af68",
+    "INFO": "#7dcfff",
+    "DEBUG": "#7f849c",
+}
+
+EVENT_COLORS = {
+    "new_device": "#7dcfff",
+    "device_new": "#7dcfff",
+    "online": "#9ece6a",
+    "connected": "#9ece6a",
+    "offline": "#7f849c",
+    "disconnected": "#7f849c",
+    "down": "#f7768e",
+    "sleeping": "#e0af68",
+    "blocked": "#f7768e",
+    "block_failed": "#f7768e",
+    "unblocked": "#9ece6a",
+    "alert": "#e0af68",
+    "scan": "#7aa2f7",
+    "scan_error": "#f7768e",
+    "security_audit": "#bb9af7",
+    "camera_scan": "#bb9af7",
+    "port_scan": "#7dcfff",
+    "speedtest": "#9ece6a",
+    "speedtest_error": "#f7768e",
+    "schedule": "#bb9af7",
+    "outage": "#f7768e",
+    "report": "#7aa2f7",
+    "settings": "#7f849c",
+    "action": "#bb9af7",
 }
 
 
@@ -48,10 +83,15 @@ def safe(value: object) -> str:
     return escape(str(value if value is not None else ""))
 
 
+def level_color(level: str | None) -> str:
+    """Return the palette colour for a level/severity/risk name."""
+    return LEVEL_COLORS.get(str(level or "info").lower(), "#7dcfff")
+
+
 def status_text(row: dict, with_label: bool = True) -> Text:
     """Build a coloured status indicator for a device row."""
     status = str(row.get("status") or "offline")
-    color = STATUS_COLORS.get(status, "#94a3b8")
+    color = STATUS_COLORS.get(status, "#7f849c")
     glyph = STATUS_GLYPHS.get(status, "○")
     text = Text()
     text.append(f"{glyph} ", style=f"bold {color}")
@@ -60,22 +100,15 @@ def status_text(row: dict, with_label: bool = True) -> Text:
     return text
 
 
-def event_text(event_type: str) -> Text:
-    """Colour an event type label."""
-    colors = {
-        "New Device": "#22d3ee",
-        "Connected": "#34d399",
-        "Device Up": "#34d399",
-        "Disconnected": "#94a3b8",
-        "Device Down": "#fb7185",
-        "Sleeping": "#fbbf24",
-        "Device Deleted": "#fb7185",
-        "Device Added": "#a78bfa",
-        "Wake-on-LAN": "#a78bfa",
-        "Settings": "#94a3b8",
-        "Workflow": "#a78bfa",
-    }
-    return Text(event_type, style=colors.get(event_type, "#cbd5e1"))
+def status_cell(device: dict, label: bool = True) -> Text:
+    """Render a coloured status value for tables (alias of status_text)."""
+    return status_text(device, with_label=label)
+
+
+def event_text(kind: str) -> Text:
+    """Colour an event kind label."""
+    label = str(kind or "event").replace("_", " ").title()
+    return Text(label, style=f"bold {EVENT_COLORS.get(str(kind or ''), '#c0caf5')}")
 
 
 def clock_parts() -> tuple[str, str]:
@@ -85,7 +118,7 @@ def clock_parts() -> tuple[str, str]:
 
 
 class NavItem(Horizontal):
-    """Clickable sidebar navigation row with an optional count."""
+    """Clickable sidebar navigation row with an optional count badge."""
 
     class Selected(Message):
         """Posted when the row is activated."""
@@ -102,7 +135,8 @@ class NavItem(Horizontal):
         self.hotkey = hotkey
 
     def compose(self) -> ComposeResult:
-        """Compose the icon/label and count columns."""
+        """Compose the hotkey, icon/label and count columns."""
+        yield Static(self.hotkey, classes="nav-key")
         yield Static(f"{self.icon}  {self.label}", classes="nav-label")
         yield Static("", classes="nav-count")
 
@@ -112,7 +146,10 @@ class NavItem(Horizontal):
 
     def set_count(self, count: int | None, tone: str = "") -> None:
         """Update the right-hand badge."""
-        widget = self.query_one(".nav-count", Static)
+        try:
+            widget = self.query_one(".nav-count", Static)
+        except Exception:
+            return
         widget.update(str(count) if count else "")
         widget.set_classes(f"nav-count {tone}".strip())
 
@@ -131,7 +168,7 @@ class NavItem(Horizontal):
 
 
 class StatCard(Vertical):
-    """Compact KPI card used on the dashboard."""
+    """Compact KPI card."""
 
     def __init__(
         self,
@@ -164,10 +201,10 @@ class TopBar(Horizontal):
 
     def compose(self) -> ComposeResult:
         """Compose the header sections."""
-        yield Static("◆ NETALERTZ", id="top-brand")
+        yield Static("▚ FINGTUI", id="top-brand")
         with Vertical(id="top-title-block"):
             yield Static("Dashboard", id="top-view")
-            yield Static("network intelligence", id="top-sub")
+            yield Static("the network, under your cursor", id="top-sub")
         yield Static("", id="top-spacer")
         with Vertical(id="top-meta"):
             yield Static("", id="top-network")
@@ -201,16 +238,16 @@ class Sidebar(Vertical):
         yield Static("MONITOR", classes="side-heading")
         yield NavItem("dashboard", "◈", "Dashboard", "1")
         yield NavItem("devices", "▤", "Devices", "2")
-        yield NavItem("events", "≡", "Events", "3")
-        yield NavItem("presence", "▦", "Presence", "4")
-        yield NavItem("network", "⌘", "Network tree", "5")
-        yield Static("OPERATIONS", classes="side-heading")
-        yield NavItem("scanners", "◎", "Scanners", "6")
-        yield NavItem("automations", "⚙", "Automations", "7")
-        yield Static("SYSTEM", classes="side-heading")
-        yield NavItem("notifications", "◆", "Alerts", "8")
-        yield NavItem("settings", "⚒", "Settings", "9")
-        yield NavItem("logs", "▥", "Logs", "l")
+        yield NavItem("timeline", "≡", "Timeline", "3")
+        yield NavItem("people", "▦", "People", "4")
+        yield Static("SECURITY & CONTROL", classes="side-heading")
+        yield NavItem("security", "◎", "Security", "5")
+        yield NavItem("tools", "⌁", "Tools", "6")
+        yield NavItem("control", "⚙", "Control", "7")
+        yield Static("WORKSPACE", classes="side-heading")
+        yield NavItem("reports", "▥", "Reports", "8")
+        yield NavItem("networks", "⌂", "Networks", "9")
+        yield NavItem("settings", "⚒", "Settings", "0")
         yield NavItem("help", "?", "Help", "?")
         yield Static("", id="sidebar-spacer")
         yield Static("", id="sidebar-status")
@@ -222,7 +259,7 @@ class FooterBar(Horizontal):
     def compose(self) -> ComposeResult:
         """Compose hints and app metadata."""
         yield Static(
-            "[b]1-9[/] navigate  [b]s[/] scan  [b]r[/] refresh  [b]F2[/] theme  [b]?[/] help  [b]ctrl+q[/] quit",
+            "[b]1-0[/] views  [b]s[/] scan  [b]r[/] refresh  [b]F2[/] theme  [b]?[/] help  [b]ctrl+q[/] quit",
             id="footer-hints",
         )
         yield Static("", id="footer-meta")
@@ -281,6 +318,7 @@ class TextAreaField(TextArea):
 
 __all__ = [
     "Button",
+    "EVENT_COLORS",
     "FooterBar",
     "FormRow",
     "Input",
@@ -288,11 +326,11 @@ __all__ = [
     "Label",
     "ModalShell",
     "NavItem",
+    "STATUS_COLORS",
+    "STATUS_GLYPHS",
     "Select",
     "Sidebar",
     "StatCard",
-    "STATUS_COLORS",
-    "STATUS_GLYPHS",
     "Switch",
     "SwitchRow",
     "TextArea",
@@ -300,6 +338,8 @@ __all__ = [
     "TopBar",
     "clock_parts",
     "event_text",
+    "level_color",
     "safe",
+    "status_cell",
     "status_text",
 ]

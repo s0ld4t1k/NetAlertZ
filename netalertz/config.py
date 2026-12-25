@@ -1,288 +1,449 @@
-"""Application paths, settings defaults and metadata.
-
-All user data lives under ``NETALERTZ_HOME`` (``~/.netalertz`` by default) so the
-app can be launched from anywhere with a single command.
-"""
+"""Application paths, settings defaults and setting metadata for FingTUI."""
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
 
-APP_NAME = "NetAlertZ"
-VERSION = "1.0.0"
-TAGLINE = "network intelligence, in your terminal"
+APP_NAME = "FingTUI"
+APP_SLUG = "fingtu"
+VERSION = "2.0.0"
+TAGLINE = "the network, under your cursor"
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    # scanning
-    "scan_interval": 120,
-    "scheduled_scans": True,
+    # discovery & monitoring
     "auto_scan_on_start": True,
-    "scan_subnets": "",
-    "scan_interface": "",
-    "discovery_method": "auto",
-    "scan_timeout": 120,
-    "resolve_names": True,
-    "vendor_lookup": True,
-    # behaviour
-    "down_after_minutes": 60,
+    "scheduled_scans": True,
+    "scan_interval": 300,
+    "scan_target": "",
+    "probe_ports": True,
+    "resolve_hostnames": True,
+    "monitor_enabled": True,
+    "monitor_interval": 60,
+    "monitor_all_networks": True,
+    "outage_detection": True,
+    "auto_block_unknown": False,
     "retention_days": 90,
-    "max_events": 5000,
-    "notify_new": True,
-    "notify_down": True,
-    "notify_online": False,
-    "in_app_only": True,
-    # integrations
+    # alerts
+    "alert_new_device": True,
+    "alert_offline": True,
+    "alert_online": False,
+    "alert_risk": True,
+    "alert_camera": True,
+    "notify_desktop": False,
     "webhook_url": "",
     "telegram_token": "",
     "telegram_chat": "",
-    # interface
-    "theme": "netalertz",
-    "show_macs": True,
-    "demo_seeded": False,
+    "alert_email_to": "",
+    "smtp_host": "",
+    "smtp_port": 587,
+    "smtp_user": "",
+    "smtp_password": "",
+    "smtp_starttls": True,
+    # automation
+    "security_schedule": "daily",
+    "camera_schedule": "weekly",
+    "speedtest_schedule": "off",
+    # local API / MCP
+    "api_enabled": False,
+    "api_port": 8765,
+    "api_token": "",
+    # interface / profile / test mode
+    "theme": "tokyo-night",
+    "operator_name": "Local operator",
+    "workspace_role": "Owner",
+    "demo_mode": False,
 }
 
-# Metadata drives the Settings screen (label, editor, validation, help text).
+# Metadata drives the Settings view. ``internal`` entries are stored but hidden.
 SETTING_META: dict[str, dict[str, Any]] = {
-    "scan_interval": {
-        "label": "Scan interval",
-        "group": "Scanning",
-        "type": "int",
-        "suffix": "sec",
-        "min": 15,
-        "max": 86400,
-        "help": "Seconds between scheduled discovery scans.",
+    "auto_scan_on_start": {
+        "label": "Scan on launch",
+        "group": "Discovery",
+        "type": "bool",
+        "help": "Run a device discovery scan when the app opens.",
+        "internal": True,
     },
     "scheduled_scans": {
         "label": "Scheduled scans",
-        "group": "Scanning",
+        "group": "Discovery",
         "type": "bool",
-        "help": "Run discovery automatically in the background.",
+        "help": "Continuously rediscover devices on monitored intervals.",
     },
-    "auto_scan_on_start": {
-        "label": "Scan on launch",
-        "group": "Scanning",
-        "type": "bool",
-        "help": "Start a discovery scan as soon as NetAlertZ opens.",
-    },
-    "scan_subnets": {
-        "label": "Scan targets",
-        "group": "Scanning",
-        "type": "str",
-        "help": "Comma separated CIDRs. Empty means auto-detect the local network.",
-    },
-    "scan_interface": {
-        "label": "Interface",
-        "group": "Scanning",
-        "type": "str",
-        "help": "Network interface for arp-scan (e.g. en0, eth0). Empty means auto.",
-    },
-    "discovery_method": {
-        "label": "Discovery method",
-        "group": "Scanning",
-        "type": "choice",
-        "options": ["auto", "arp-scan", "nmap", "ping", "cache"],
-        "help": "How hosts are discovered. Auto picks the best available tool.",
-    },
-    "scan_timeout": {
-        "label": "Scan timeout",
-        "group": "Scanning",
+    "scan_interval": {
+        "label": "Scan interval",
+        "group": "Discovery",
         "type": "int",
-        "suffix": "sec",
         "min": 15,
-        "max": 1800,
-        "help": "Hard limit for a single discovery command.",
+        "max": 86400,
+        "unit": "seconds",
+        "help": "How often monitored networks are scanned (minimum 15 seconds).",
     },
-    "resolve_names": {
+    "scan_target": {
+        "label": "Override target",
+        "group": "Discovery",
+        "type": "str",
+        "placeholder": "192.168.1.0/24",
+        "help": "Optional CIDR override. Leave blank to auto-detect the active network.",
+    },
+    "probe_ports": {
+        "label": "Probe common ports",
+        "group": "Discovery",
+        "type": "bool",
+        "help": "Identify devices by probing common service ports after discovery.",
+        "internal": True,
+    },
+    "resolve_hostnames": {
         "label": "Resolve hostnames",
-        "group": "Scanning",
+        "group": "Discovery",
         "type": "bool",
-        "help": "Reverse-DNS lookups for newly discovered devices.",
+        "help": "Use reverse DNS and mDNS-style names when available.",
+        "internal": True,
     },
-    "vendor_lookup": {
-        "label": "Vendor lookup",
-        "group": "Scanning",
+    "monitor_enabled": {
+        "label": "24/7 monitoring",
+        "group": "Monitoring",
         "type": "bool",
-        "help": "Map MAC prefixes to hardware vendors (offline OUI table).",
+        "help": "Watch arrivals, departures, gateway and internet availability.",
     },
-    "down_after_minutes": {
-        "label": "Down after",
-        "group": "Alerts",
+    "monitor_interval": {
+        "label": "Monitor interval",
+        "group": "Monitoring",
         "type": "int",
-        "suffix": "min",
+        "min": 15,
+        "max": 3600,
+        "unit": "seconds",
+        "help": "How often internet and gateway availability is checked.",
+    },
+    "monitor_all_networks": {
+        "label": "Monitor all networks",
+        "group": "Monitoring",
+        "type": "bool",
+        "help": "Scan every monitored network, not only the active one.",
+        "internal": True,
+    },
+    "outage_detection": {
+        "label": "Outage detection",
+        "group": "Monitoring",
+        "type": "bool",
+        "help": "Record internet outages and host/power gaps in the timeline.",
+        "internal": True,
+    },
+    "auto_block_unknown": {
+        "label": "Auto Block unknown devices",
+        "group": "Access control",
+        "type": "bool",
+        "help": "Automatically block newly discovered, unauthorized devices (demo mode simulates this).",
+        "internal": True,
+    },
+    "retention_days": {
+        "label": "History retention",
+        "group": "Storage",
+        "type": "int",
         "min": 1,
-        "max": 10080,
-        "help": "Minutes without a sighting before a device is marked Down.",
+        "max": 3650,
+        "unit": "days",
+        "help": "Delete events and alerts older than this many days.",
     },
-    "notify_new": {
-        "label": "Notify on new devices",
+    "alert_new_device": {
+        "label": "New device alerts",
         "group": "Alerts",
         "type": "bool",
-        "help": "Raise an in-app alert when an unknown device appears.",
+        "help": "Alert when an unknown device joins the network.",
+        "internal": True,
     },
-    "notify_down": {
-        "label": "Notify on down devices",
+    "alert_offline": {
+        "label": "Device offline alerts",
         "group": "Alerts",
         "type": "bool",
-        "help": "Raise an in-app alert when a monitored device goes down.",
+        "help": "Alert when a known device leaves the network.",
+        "internal": True,
     },
-    "notify_online": {
-        "label": "Notify on reconnect",
+    "alert_online": {
+        "label": "Device online alerts",
         "group": "Alerts",
         "type": "bool",
-        "help": "Raise a note when a device comes back online.",
+        "help": "Alert when a known device returns online.",
+        "internal": True,
     },
-    "in_app_only": {
-        "label": "In-app only",
+    "alert_risk": {
+        "label": "Security risk alerts",
         "group": "Alerts",
         "type": "bool",
-        "help": "Disable webhook and Telegram delivery.",
+        "help": "Alert when an audit finds high-risk exposure.",
+        "internal": True,
+    },
+    "alert_camera": {
+        "label": "Camera alerts",
+        "group": "Alerts",
+        "type": "bool",
+        "help": "Alert when a possible hidden camera is detected.",
+        "internal": True,
+    },
+    "notify_desktop": {
+        "label": "Desktop notifications",
+        "group": "Integrations",
+        "type": "bool",
+        "help": "Send alerts to the desktop via notify-send (Linux) or osascript (macOS).",
+        "internal": True,
     },
     "webhook_url": {
         "label": "Webhook URL",
         "group": "Integrations",
         "type": "str",
-        "help": "JSON POST target for alerts (optional).",
+        "placeholder": "https://hooks.example/…",
+        "help": "POST a JSON alert payload to this URL.",
     },
     "telegram_token": {
         "label": "Telegram bot token",
         "group": "Integrations",
         "type": "secret",
-        "help": "Optional bot token from @BotFather.",
+        "help": "Optional Telegram bot token from @BotFather.",
     },
     "telegram_chat": {
         "label": "Telegram chat id",
         "group": "Integrations",
         "type": "str",
-        "help": "Destination chat id for Telegram alerts.",
+        "help": "Chat or channel id that receives alerts.",
     },
-    "retention_days": {
-        "label": "Event retention",
-        "group": "Data",
+    "alert_email_to": {
+        "label": "Alert email",
+        "group": "Integrations",
+        "type": "str",
+        "placeholder": "you@example.com",
+        "help": "Recipient for email alerts (requires SMTP settings below).",
+        "internal": True,
+    },
+    "smtp_host": {
+        "label": "SMTP host",
+        "group": "Integrations",
+        "type": "str",
+        "placeholder": "smtp.example.com",
+        "help": "SMTP server used to send email alerts.",
+    },
+    "smtp_port": {
+        "label": "SMTP port",
+        "group": "Integrations",
         "type": "int",
-        "suffix": "days",
         "min": 1,
-        "max": 3650,
-        "help": "Delete events and presence history older than this.",
+        "max": 65535,
+        "help": "Usually 587 (STARTTLS) or 465 (SSL/TLS).",
     },
-    "max_events": {
-        "label": "Maximum events",
-        "group": "Data",
+    "smtp_user": {
+        "label": "SMTP user",
+        "group": "Integrations",
+        "type": "str",
+        "help": "SMTP login username.",
+        "internal": True,
+    },
+    "smtp_password": {
+        "label": "SMTP password",
+        "group": "Integrations",
+        "type": "secret",
+        "help": "SMTP login password or app password.",
+        "internal": True,
+    },
+    "smtp_starttls": {
+        "label": "SMTP STARTTLS",
+        "group": "Integrations",
+        "type": "bool",
+        "help": "Upgrade SMTP connections with STARTTLS (disable for port 465).",
+        "internal": True,
+    },
+    "security_schedule": {
+        "label": "Router security schedule",
+        "group": "Schedules",
+        "type": "choice",
+        "options": ["off", "daily", "2days", "weekly"],
+        "help": "Automatic router vulnerability and security check cadence.",
+        "internal": True,
+    },
+    "camera_schedule": {
+        "label": "Camera scan schedule",
+        "group": "Schedules",
+        "type": "choice",
+        "options": ["off", "daily", "2days", "weekly"],
+        "help": "Automatic hidden camera detection cadence.",
+        "internal": True,
+    },
+    "speedtest_schedule": {
+        "label": "Speed test schedule",
+        "group": "Schedules",
+        "type": "choice",
+        "options": ["off", "daily", "weekly"],
+        "help": "Automatic internet speed test cadence.",
+        "internal": True,
+    },
+    "api_enabled": {
+        "label": "Local API & MCP server",
+        "group": "API",
+        "type": "bool",
+        "help": "Serve a token-protected REST API and MCP endpoint on localhost.",
+    },
+    "api_port": {
+        "label": "API port",
+        "group": "API",
         "type": "int",
-        "min": 100,
-        "max": 100000,
-        "help": "Hard cap for the events table.",
+        "min": 1024,
+        "max": 65535,
+        "help": "TCP port for the local API (default 8765).",
+    },
+    "api_token": {
+        "label": "API token",
+        "group": "API",
+        "type": "secret",
+        "help": "Bearer token required by the REST API and MCP endpoint.",
+        "internal": True,
     },
     "theme": {
-        "label": "Colour theme",
+        "label": "Theme",
         "group": "Interface",
-        "type": "choice",
-        "options": ["netalertz", "ember", "nord", "mono"],
-        "help": "Terminal colour palette. F2 cycles themes instantly.",
+        "type": "str",
+        "help": "Omarchy-inspired terminal palette (F2 cycles themes).",
+        "internal": True,
     },
-    "show_macs": {
-        "label": "Show MAC addresses",
-        "group": "Interface",
+    "operator_name": {
+        "label": "Operator name",
+        "group": "Profile",
+        "type": "str",
+        "help": "Name shown as the local workspace operator.",
+        "internal": True,
+    },
+    "workspace_role": {
+        "label": "Workspace role",
+        "group": "Profile",
+        "type": "choice",
+        "options": ["Owner", "Admin", "Member", "Viewer"],
+        "help": "Local role label for the operator. Shared workspaces are represented locally.",
+        "internal": True,
+    },
+    "demo_mode": {
+        "label": "Demo mode",
+        "group": "Profile",
         "type": "bool",
-        "help": "Display MAC addresses in device tables.",
+        "help": "Simulate privileged actions instead of touching the host firewall.",
+        "internal": True,
     },
 }
 
-THEME_LABELS = {
-    "netalertz": "NetAlertZ",
-    "ember": "Ember",
-    "nord": "Nord",
-    "mono": "Mono",
+SCHEDULE_INTERVALS = {
+    "off": 0,
+    "daily": 86400,
+    "2days": 2 * 86400,
+    "weekly": 7 * 86400,
 }
 
 
 def home() -> Path:
-    """Return the application data directory, creating it when needed."""
-    override = os.environ.get("NETALERTZ_HOME")
-    path = Path(override).expanduser() if override else Path.home() / ".netalertz"
+    """Return the user data directory (overridable for tests and portable use)."""
+    override = os.environ.get("FINGTUI_HOME") or os.environ.get("NETALERTZ_HOME")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".fingtu"
+
+
+def ensure_home() -> Path:
+    """Create and return the data directory."""
+    path = home()
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def db_path() -> Path:
-    """Return the default SQLite database path."""
-    return home() / "netalertz.db"
+    """Default SQLite database path."""
+    return ensure_home() / "fingtu.db"
 
 
-def log_path() -> Path:
-    """Return the rotating log file path."""
-    return home() / "netalertz.log"
+def legacy_db_paths() -> list[Path]:
+    """Old NetAlertZ database locations that may be migrated on first run."""
+    paths = [Path.home() / ".netalertz" / "netalertz.db"]
+    base = home()
+    paths.extend(base.glob("*.db"))
+    return paths
 
 
 def export_dir() -> Path:
-    """Return the folder used for CSV exports."""
-    path = home() / "exports"
+    """Directory for generated reports and exports."""
+    path = ensure_home() / "exports"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
+def log_path() -> Path:
+    """Application log file."""
+    return ensure_home() / "fingtu.log"
+
+
+def _decode(value: Any) -> bool:
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
 class Settings:
-    """Typed key/value settings persisted in SQLite."""
+    """Typed access to key/value settings stored in SQLite."""
 
-    def __init__(self, db: Any) -> None:
+    def __init__(self, db, defaults: dict[str, Any] | None = None) -> None:
         self.db = db
-        self._cache: dict[str, Any] = {}
-        self.seed()
-        self.reload()
-
-    def seed(self) -> None:
-        """Insert defaults for keys that do not exist yet."""
-        for key, value in DEFAULT_SETTINGS.items():
-            self.db.x(
-                "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
-                (key, json.dumps(value)),
-            )
-
-    def reload(self) -> None:
-        """Reload all values from the database."""
-        cache: dict[str, Any] = {}
-        for row in self.db.q("SELECT key, value FROM settings"):
-            try:
-                cache[row["key"]] = json.loads(row["value"])
-            except (TypeError, json.JSONDecodeError):
-                cache[row["key"]] = row["value"]
-        self._cache = cache
+        self.defaults = dict(DEFAULT_SETTINGS if defaults is None else defaults)
 
     def get(self, key: str, default: Any = None) -> Any:
-        """Return a setting value, falling back to defaults."""
-        if key in self._cache:
-            return self._cache[key]
-        if default is not None:
-            return default
-        return DEFAULT_SETTINGS.get(key)
+        """Return a setting as its typed value."""
+        fallback = self.defaults.get(key, default)
+        value = self.db.scalar("SELECT value FROM settings WHERE key=?", (key,))
+        if value is None:
+            return fallback
+        if isinstance(fallback, bool):
+            return _decode(value)
+        if isinstance(fallback, int) and not isinstance(fallback, bool):
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return fallback
+        if isinstance(fallback, float):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return fallback
+        text = str(value)
+        return text
 
-    def get_int(self, key: str) -> int:
-        """Return a setting coerced to int."""
+    def get_bool(self, key: str, default: bool = False) -> bool:
+        """Return a boolean setting."""
+        fallback = self.defaults.get(key, default)
+        if isinstance(fallback, bool):
+            return bool(self.get(key, fallback))
+        return _decode(self.get(key, default))
+
+    def get_int(self, key: str, default: int = 0) -> int:
+        """Return an integer setting."""
         try:
-            return int(self.get(key) or 0)
+            return int(self.get(key, self.defaults.get(key, default)))
         except (TypeError, ValueError):
-            return int(DEFAULT_SETTINGS.get(key, 0))
-
-    def get_bool(self, key: str) -> bool:
-        """Return a setting coerced to bool."""
-        return bool(self.get(key))
+            return int(default)
 
     def set(self, key: str, value: Any) -> None:
-        """Persist one setting and update the cache."""
-        self._cache[key] = value
+        """Persist a setting."""
+        if isinstance(value, bool):
+            raw = "1" if value else "0"
+        else:
+            raw = "" if value is None else str(value)
         self.db.x(
             "INSERT INTO settings(key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, json.dumps(value)),
+            (key, raw),
         )
 
-    def as_dict(self) -> dict[str, Any]:
-        """Return a copy of all current setting values."""
-        return dict(self._cache)
+    def all(self) -> dict[str, Any]:
+        """Return all defaults overlaid with stored values."""
+        result = {key: self.get(key) for key in self.defaults}
+        for row in self.db.q("SELECT key, value FROM settings"):
+            key = row["key"]
+            if key in result:
+                continue
+            result[key] = row["value"]
+        return result
 
     def reset(self) -> None:
-        """Reset every setting to its default value."""
-        for key, value in DEFAULT_SETTINGS.items():
+        """Restore every default setting."""
+        for key, value in self.defaults.items():
             self.set(key, value)

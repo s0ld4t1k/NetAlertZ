@@ -1,4 +1,4 @@
-/* NetAlertZ terminal theme — custom layout, no inherited web UI. */
+/* FingTUI terminal theme — flat, dark, Omarchy-flavoured, no web chrome. */
 
 Screen {
     background: $background;
@@ -24,7 +24,7 @@ TopBar {
     padding: 0 2 0 1;
     color: $primary;
     text-style: bold;
-    content-align: left top;
+    content-align: left middle;
 }
 
 #top-title-block {
@@ -51,7 +51,7 @@ TopBar {
 }
 
 #top-meta {
-    width: 38;
+    width: 40;
     height: 2;
     padding: 0 2;
     content-align: right middle;
@@ -70,7 +70,7 @@ TopBar {
 }
 
 #top-clock-block {
-    width: 12;
+    width: 13;
     height: 2;
     padding: 0 1;
     content-align: right middle;
@@ -95,7 +95,7 @@ TopBar {
 }
 
 Sidebar {
-    width: 26;
+    width: 25;
     height: 1fr;
     background: $panel;
     border-right: solid $primary 20%;
@@ -123,6 +123,13 @@ NavItem.active {
     background: $primary 18%;
 }
 
+.nav-key {
+    width: 2;
+    height: 1;
+    color: $accent;
+    text-style: bold;
+}
+
 .nav-label {
     width: 1fr;
     height: 1;
@@ -144,6 +151,10 @@ NavItem.active .nav-label {
 .nav-count.alert {
     color: $error;
     text-style: bold;
+}
+
+.nav-count.ok {
+    color: $success;
 }
 
 #sidebar-spacer {
@@ -170,6 +181,10 @@ NavItem.active .nav-label {
     padding: 1 2;
 }
 
+.scroll-body {
+    height: 1fr;
+}
+
 .panel {
     height: 1fr;
     background: $surface;
@@ -181,6 +196,7 @@ NavItem.active .nav-label {
     height: 1;
     color: $text-muted;
     background: transparent;
+    text-style: bold;
 }
 
 .panel DataTable {
@@ -189,9 +205,9 @@ NavItem.active .nav-label {
 }
 
 /* --------------------------------------------------------------------- KPIs */
-#stat-row, #presence-stats, #scanner-stats {
+#stat-row, #dash-stats, #people-stats, #security-stats {
     height: 7;
-    margin: 1 0;
+    margin: 0 0 1 0;
 }
 
 StatCard {
@@ -240,17 +256,17 @@ StatCard:last-of-type {
 .toolbar {
     height: 3;
     align: left middle;
-}
-
-.toolbar.slim {
-    height: 3;
+    margin-bottom: 1;
 }
 
 .toolbar-title {
-    width: 1fr;
+    width: auto;
+    min-width: 16;
     height: 3;
     content-align: left middle;
     color: $foreground;
+    text-style: bold;
+    padding-right: 1;
 }
 
 .toolbar Button {
@@ -260,12 +276,13 @@ StatCard:last-of-type {
 }
 
 .toolbar Select {
-    width: 27;
+    width: 24;
     margin-left: 1;
 }
 
 .search-input {
     width: 1fr;
+    margin-left: 1;
 }
 
 .subhead {
@@ -284,6 +301,12 @@ StatCard:last-of-type {
     height: 1;
     color: $text-muted;
     content-align: right middle;
+}
+
+.detail-line {
+    height: 1;
+    color: $text-muted;
+    margin-top: 1;
 }
 
 /* ---------------------------------------------------------------- data table */
@@ -315,78 +338,7 @@ DataTable > .datatable--hover {
     background: $boost 60%;
 }
 
-/* -------------------------------------------------------------- responsive */
-#app-shell.short #dash-head {
-    height: 3;
-}
-
-#app-shell.short #stat-row {
-    height: 6;
-    margin: 0;
-}
-
-#app-shell.short #stat-row StatCard {
-    height: 6;
-}
-
-#app-shell.short #stat-row .stat-value {
-    height: 2;
-}
-
-#app-shell.short #dash-mid {
-    height: 9;
-    margin-bottom: 0;
-}
-
-/* Very narrow terminals: drop the clock and tighten the metadata block. */
-#app-shell.micro #top-clock-block {
-    display: none;
-}
-
-#app-shell.micro #top-meta {
-    width: 26;
-}
-
-#app-shell.tiny Sidebar {
-    width: 6;
-    padding: 0;
-}
-
-#app-shell.tiny .side-heading,
-#app-shell.tiny .nav-count,
-#app-shell.tiny #sidebar-status {
-    display: none;
-}
-
-#app-shell.tiny NavItem {
-    padding: 0 1;
-}
-
-#app-shell.tiny .nav-label {
-    width: 1fr;
-    content-align: center middle;
-}
-
-#app-shell.narrow #network-body {
-    layout: vertical;
-}
-
-#app-shell.narrow #tree-panel {
-    width: 1fr;
-    margin-right: 0;
-    margin-bottom: 1;
-}
-
-#app-shell.narrow #network-detail-panel {
-    width: 1fr;
-    height: 10;
-}
-
-#app-shell.tiny #network-detail-panel {
-    display: none;
-}
-
-/* ----------------------------------------------------------------- dashboard */
+/* ---------------------------------------------------------------- dashboard */
 #dash-head {
     height: 4;
 }
@@ -415,107 +367,202 @@ DataTable > .datatable--hover {
     min-width: 16;
 }
 
+#dash-stats {
+    height: 7;
+}
+
 #dash-mid {
-    height: 11;
+    height: 13;
     margin-bottom: 1;
 }
 
-#presence-panel {
-    width: 2fr;
-    margin-right: 1;
-}
-
-#scan-panel {
-    width: 2fr;
-}
-
-#presence-spark {
-    height: 2;
-    margin: 1 1 0 1;
-    color: $primary;
-}
-
-#presence-meta {
-    height: 1;
-    padding: 0 1;
-}
-
-#presence-legend {
-    height: 1;
-    padding: 0 1;
-    color: $text-muted;
-}
-
-#dash-bottom {
-    height: 1fr;
-}
-
-#activity-panel {
+#dash-alerts-panel {
     width: 3fr;
     margin-right: 1;
 }
 
-#attention-panel {
+#dash-health-panel {
     width: 2fr;
 }
 
-/* ------------------------------------------------------------------ presence */
-#presence-table {
-    background: $surface;
-}
-
-/* ------------------------------------------------------------------- network */
-#network-body {
-    height: 1fr;
-}
-
-#tree-panel {
-    width: 2fr;
-    margin-right: 1;
-}
-
-#network-detail-panel {
-    width: 46;
-}
-
-Tree {
-    height: 1fr;
-    background: transparent;
-    padding: 0 1;
-}
-
-Tree > .tree--cursor {
-    background: $primary 25%;
-}
-
-Tree > .tree--guides {
-    color: $primary 25%;
-}
-
-Tree > .tree--highlight-line {
-    background: $boost 40%;
-}
-
-/* ------------------------------------------------------------------ scanners */
-#scanner-body {
-    height: 1fr;
-}
-
-#scan-history-panel {
-    width: 2fr;
-    margin-right: 1;
-}
-
-#scanner-config-panel {
-    width: 1fr;
-}
-
-#scanner-config {
+#dash-health {
     height: 1fr;
     padding: 1 1;
 }
 
-/* ----------------------------------------------------------------- settings */
+#dash-bottom {
+    height: 14;
+    margin-bottom: 1;
+}
+
+#dash-activity-panel {
+    width: 3fr;
+    margin-right: 1;
+}
+
+#dash-outages-panel {
+    width: 2fr;
+}
+
+/* ---------------------------------------------------------------- timeline */
+#timeline-split {
+    height: 1fr;
+}
+
+#timeline-alerts-panel {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#timeline-events-panel {
+    width: 1fr;
+}
+
+/* ------------------------------------------------------------------ people */
+#people-split {
+    height: 1fr;
+}
+
+#people-panel {
+    width: 2fr;
+    margin-right: 1;
+}
+
+#sessions-panel {
+    width: 3fr;
+}
+
+/* ---------------------------------------------------------------- security */
+#security-tables {
+    height: 12;
+    margin-bottom: 1;
+}
+
+#audits-panel {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#camera-panel {
+    width: 1fr;
+}
+
+#security-bottom {
+    height: 1fr;
+}
+
+#findings-panel {
+    width: 2fr;
+    margin-right: 1;
+}
+
+#audit-findings-scroll {
+    height: 1fr;
+}
+
+#audit-findings {
+    height: auto;
+    padding: 1 1;
+}
+
+#outages-panel {
+    width: 1fr;
+}
+
+/* ----------------------------------------------------------------- control */
+#control-split {
+    height: 1fr;
+}
+
+#schedules-panel {
+    width: 3fr;
+    margin-right: 1;
+}
+
+#blocks-panel {
+    width: 2fr;
+}
+
+/* ------------------------------------------------------------------- tools */
+#tools-split {
+    height: 1fr;
+}
+
+#tools-output-panel {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#tools-output {
+    height: 1fr;
+    background: $panel;
+    border: round $primary 15%;
+    padding: 0 1;
+}
+
+#tools-history-panel {
+    width: 44;
+}
+
+#speed-table {
+    height: 1fr;
+}
+
+/* ----------------------------------------------------------------- reports */
+#reports-split {
+    height: 1fr;
+}
+
+#reports-table-panel {
+    width: 2fr;
+    margin-right: 1;
+}
+
+#reports-preview-panel {
+    width: 1fr;
+}
+
+#report-preview {
+    height: 1fr;
+    background: $panel;
+    border: round $primary 15%;
+    padding: 0 1;
+}
+
+/* ---------------------------------------------------------------- networks */
+#networks-split {
+    height: 1fr;
+}
+
+#networks-panel {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#network-detail-panel {
+    width: 50;
+}
+
+#network-detail {
+    height: auto;
+    padding: 1 1;
+}
+
+#members-table {
+    height: 1fr;
+}
+
+#members-actions {
+    height: 3;
+    align: right middle;
+}
+
+#members-actions Button {
+    margin-left: 1;
+    min-width: 9;
+}
+
+/* ---------------------------------------------------------------- settings */
 #settings-body {
     height: 1fr;
 }
@@ -526,26 +573,37 @@ Tree > .tree--highlight-line {
 }
 
 #settings-info-panel {
-    width: 42;
+    width: 46;
 }
 
 #setting-info {
+    height: 1fr;
+}
+
+#setting-info-scroll {
     height: 1fr;
     padding: 1 1;
 }
 
 #setting-desc {
-    height: 2;
-    padding: 0 1;
+    height: auto;
+    padding: 0 0 1 0;
     color: $text-muted;
 }
 
-/* --------------------------------------------------------------------- logs */
-#log-output {
-    height: 1fr;
-    background: $panel;
-    border: round $primary 20%;
-    padding: 0 1;
+#api-detail {
+    height: auto;
+    padding: 0 0 1 0;
+    color: $foreground;
+}
+
+.api-actions {
+    height: 3;
+}
+
+.api-actions Button {
+    margin-right: 1;
+    min-width: 11;
 }
 
 /* --------------------------------------------------------------------- help */
@@ -561,9 +619,10 @@ Tree > .tree--highlight-line {
 }
 
 /* -------------------------------------------------------------------- modal */
-BaseModal, ConfirmModal, PromptModal, NewDeviceModal, EditDeviceModal, EditSettingModal, NewWorkflowModal {
+BaseModal, ConfirmModal, PromptModal, EditSettingModal, EditDeviceModal,
+ScheduleModal, PersonModal, NetworkModal, MemberModal, NewDeviceModal {
     align: center middle;
-    background: $background;
+    background: $background 80%;
 }
 
 #modal-card {
@@ -580,6 +639,7 @@ BaseModal, ConfirmModal, PromptModal, NewDeviceModal, EditDeviceModal, EditSetti
 .w76 { width: 76; }
 .w82 { width: 82; }
 .w88 { width: 88; }
+.w96 { width: 96; }
 
 .modal-title {
     height: 1;
@@ -660,6 +720,7 @@ BaseModal, ConfirmModal, PromptModal, NewDeviceModal, EditDeviceModal, EditSetti
 .section-label {
     height: 1;
     margin-top: 1;
+    margin-bottom: 1;
     color: $primary;
     text-style: bold;
 }
@@ -672,7 +733,7 @@ BaseModal, ConfirmModal, PromptModal, NewDeviceModal, EditDeviceModal, EditSetti
 /* ------------------------------------------------------------------- detail */
 DeviceDetailScreen {
     align: center middle;
-    background: $background;
+    background: $background 80%;
 }
 
 #detail-card {
@@ -727,10 +788,6 @@ DeviceDetailScreen {
     height: 1fr;
 }
 
-#detail-tabs > ContentSwitcher {
-    height: 1fr;
-}
-
 TabbedContent {
     height: 1fr;
 }
@@ -749,7 +806,11 @@ TabPane {
     padding: 1 1;
 }
 
-#detail-events, #detail-sessions {
+#detail-activity {
+    height: 1fr;
+}
+
+#detail-events, #detail-sessions, #detail-schedules {
     height: 1fr;
 }
 
@@ -771,6 +832,12 @@ TabPane {
 
 .detail-tools {
     height: 3;
+    margin-bottom: 1;
+}
+
+.detail-tools Button {
+    margin-right: 1;
+    min-width: 9;
 }
 
 #tool-output {
@@ -792,9 +859,119 @@ TabPane {
     min-width: 10;
 }
 
+/* -------------------------------------------------------------- responsive */
+#app-shell.short #dash-head {
+    height: 3;
+}
+
+#app-shell.short #dash-stats {
+    height: 6;
+    margin: 0;
+}
+
+#app-shell.short #dash-stats StatCard {
+    height: 6;
+}
+
+#app-shell.short #dash-stats .stat-value {
+    height: 2;
+}
+
+#app-shell.short #dash-mid {
+    height: 9;
+    margin-bottom: 0;
+}
+
+#app-shell.short #dash-bottom {
+    height: 10;
+}
+
+#app-shell.short #security-stats,
+#app-shell.short #people-stats {
+    height: 6;
+    margin-bottom: 0;
+}
+
+#app-shell.short #security-stats StatCard,
+#app-shell.short #people-stats StatCard {
+    height: 6;
+}
+
+#app-shell.micro #top-clock-block {
+    display: none;
+}
+
+#app-shell.micro #top-meta {
+    width: 27;
+}
+
+#app-shell.tiny Sidebar {
+    width: 6;
+    padding: 0;
+}
+
+#app-shell.tiny .side-heading,
+#app-shell.tiny .nav-count,
+#app-shell.tiny .nav-key,
+#app-shell.tiny #sidebar-status {
+    display: none;
+}
+
+#app-shell.tiny NavItem {
+    padding: 0 1;
+}
+
+#app-shell.tiny .nav-label {
+    width: 1fr;
+    content-align: center middle;
+}
+
+#app-shell.narrow #dash-mid {
+    layout: vertical;
+    height: 20;
+}
+
+#app-shell.narrow #dash-alerts-panel,
+#app-shell.narrow #dash-health-panel {
+    width: 1fr;
+    margin-right: 0;
+    height: 10;
+}
+
+#app-shell.narrow #dash-health {
+    padding: 0 1;
+}
+
+#app-shell.narrow #dash-bottom {
+    layout: vertical;
+    height: 20;
+}
+
+#app-shell.narrow #dash-activity-panel,
+#app-shell.narrow #dash-outages-panel {
+    width: 1fr;
+    margin-right: 0;
+    height: 10;
+}
+
+#app-shell.narrow #network-detail-panel {
+    width: 40;
+}
+
+#app-shell.narrow #tools-history-panel {
+    width: 34;
+}
+
+#app-shell.tiny #network-detail-panel {
+    display: none;
+}
+
+#app-shell.tiny #tools-history-panel {
+    display: none;
+}
+
 /* ------------------------------------------------------------------- footer */
 FooterBar {
-    /* 1 line for the top border + 1 line for the hints/meta children. */
     height: 2;
     background: $panel;
     border-top: solid $primary 20%;

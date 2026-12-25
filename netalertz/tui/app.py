@@ -1,9 +1,10 @@
-"""Textual application shell: navigation, timers, scans and theme handling."""
+"""Textual application shell for FingTUI: navigation, timers, scans and themes."""
 
 from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Any
 
 from rich.markup import escape
 from textual import work
@@ -16,24 +17,58 @@ from ..config import VERSION, db_path
 from ..engine import Engine
 from ..utils import ago, human_bytes
 from .detail import DeviceDetailScreen
-from .themes import THEMES, THEME_ORDER
+from .themes import DEFAULT_THEME, THEMES, THEME_ORDER
 from .views import VIEW_CLASSES, BaseView
 from .widgets import FooterBar, NavItem, Sidebar, TopBar, clock_parts
 
 SEVERITY = {
     "alert": "error",
+    "error": "error",
     "warn": "warning",
+    "warning": "warning",
     "success": "information",
     "info": "information",
 }
 
+NAV_IDS = [
+    "dashboard",
+    "devices",
+    "timeline",
+    "people",
+    "security",
+    "tools",
+    "control",
+    "reports",
+    "networks",
+    "settings",
+    "help",
+]
 
-class NetAlertZApp(App):
-    """The NetAlertZ terminal application."""
+CHANGE_EVENTS = {
+    "alert_created",
+    "alerts_changed",
+    "api_changed",
+    "audit_done",
+    "camera_scan_done",
+    "devices_changed",
+    "history_pruned",
+    "members_changed",
+    "networks_changed",
+    "outages_changed",
+    "people_changed",
+    "reports_changed",
+    "schedules_changed",
+    "settings_changed",
+    "speedtest_done",
+}
+
+
+class FingTUIApp(App):
+    """FingTUI — Fing-style network intelligence in the terminal."""
 
     CSS_PATH = "theme.tcss"
-    TITLE = "NetAlertZ"
-    SUB_TITLE = "network intelligence in your terminal"
+    TITLE = "FingTUI"
+    SUB_TITLE = "the network, under your cursor"
     ENABLE_COMMAND_PALETTE = False
 
     BINDINGS = [
@@ -42,17 +77,17 @@ class NetAlertZApp(App):
         Binding("s", "scan", "Scan"),
         Binding("r", "refresh", "Refresh"),
         Binding("question_mark", "view_help", "Help"),
+        Binding("f1", "view_help", "Help", show=False),
         Binding("1", "view_dashboard", "Dashboard", show=False),
         Binding("2", "view_devices", "Devices", show=False),
-        Binding("3", "view_events", "Events", show=False),
-        Binding("4", "view_presence", "Presence", show=False),
-        Binding("5", "view_network", "Network", show=False),
-        Binding("6", "view_scanners", "Scanners", show=False),
-        Binding("7", "view_automations", "Automations", show=False),
-        Binding("8", "view_notifications", "Alerts", show=False),
-        Binding("9", "view_settings", "Settings", show=False),
-        Binding("l", "view_logs", "Logs", show=False),
-        Binding("h", "view_help", "Help", show=False),
+        Binding("3", "view_timeline", "Timeline", show=False),
+        Binding("4", "view_people", "People", show=False),
+        Binding("5", "view_security", "Security", show=False),
+        Binding("6", "view_tools", "Tools", show=False),
+        Binding("7", "view_control", "Control", show=False),
+        Binding("8", "view_reports", "Reports", show=False),
+        Binding("9", "view_networks", "Networks", show=False),
+        Binding("0", "view_settings", "Settings", show=False),
     ]
 
     def __init__(
@@ -62,20 +97,28 @@ class NetAlertZApp(App):
         allow_scan: bool = True,
         interval: int | None = None,
         scan_on_start: bool | None = None,
+        demo: bool = False,
     ) -> None:
         super().__init__()
         self.engine = Engine(database or db_path())
-        self.allow_scan = allow_scan
+        self.allow_scan = bool(allow_scan)
         self.scan_on_start = scan_on_start
+        self.demo = bool(demo)
+        if self.demo:
+            self.engine.settings.set("demo_mode", True)
         if interval is not None:
-            self.engine.settings.set("scan_interval", max(15, int(interval)))
+            try:
+                self.engine.settings.set("scan_interval", max(15, int(interval)))
+            except (TypeError, ValueError):
+                pass
         self.current_view = "dashboard"
         self._scanning_since: float | None = None
-        self._last_event_refresh = 0.0
-        # NB: App itself uses ``_resize_timer`` for its layout reflow. Never
-        # reuse that name here, or the screen stops resizing with the terminal.
+        self._closed = False
+        # NB: App itself uses ``_resize_timer`` for layout reflow. Never reuse
+        # that name here, or the screen stops resizing with the terminal.
         self._resize_refresh_timer = None
 
+    # ------------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
         """Compose the persistent application shell."""
         with Vertical(id="app-shell"):
@@ -89,13 +132,12 @@ class NetAlertZApp(App):
                 )
             yield FooterBar()
 
-    # ------------------------------------------------------------------ startup
     def on_mount(self) -> None:
         """Register themes, start timers and schedule the first scan."""
         for theme in THEMES.values():
             self.register_theme(theme)
-        saved_theme = str(self.engine.settings.get("theme") or "netalertz")
-        self.apply_theme(saved_theme if saved_theme in THEME_ORDER else "netalertz", persist=False)
+        saved_theme = str(self.engine.settings.get("theme") or DEFAULT_THEME)
+        self.apply_theme(saved_theme if saved_theme in THEME_ORDER else DEFAULT_THEME, persist=False)
 
         self.refresh_sidebar()
         self.update_topbar()
@@ -104,7 +146,10 @@ class NetAlertZApp(App):
         self.set_interval(5.0, self._tick_refresh)
 
         if self.allow_scan:
-            self.engine.start_scheduler()
+            try:
+                self.engine.start_scheduler()
+            except Exception:
+                pass
             should_scan = (
                 self.scan_on_start
                 if self.scan_on_start is not None
@@ -112,6 +157,15 @@ class NetAlertZApp(App):
             )
             if should_scan:
                 self.set_timer(1.6, self.start_scan)
+
+        if self.engine.settings.get_bool("api_enabled"):
+            try:
+                ok, message = self.engine.start_api()
+                if not ok:
+                    self.notify(f"Local API did not start: {message}", "warning")
+            except Exception as exc:
+                self.notify(f"Local API did not start: {exc}", "warning")
+
         self._apply_layout()
         self.switch_view("dashboard", notify=False)
 
@@ -127,10 +181,12 @@ class NetAlertZApp(App):
         shell.set_class(height < 40, "short")
         tiny = width < 110
         shell.set_class(tiny, "tiny")
-        micro = width < 76
-        shell.set_class(micro, "micro")
+        shell.set_class(width < 76, "micro")
         for item in self.query(NavItem):
-            item.set_compact(tiny)
+            try:
+                item.set_compact(tiny)
+            except Exception:
+                pass
 
     def on_resize(self, event) -> None:
         """Re-evaluate responsive layout after a terminal resize."""
@@ -140,93 +196,121 @@ class NetAlertZApp(App):
         else:
             self._apply_layout()
         if self._resize_refresh_timer is not None:
-            self._resize_refresh_timer.stop()
+            try:
+                self._resize_refresh_timer.stop()
+            except Exception:
+                pass
         self._resize_refresh_timer = self.set_timer(0.25, self.refresh_current)
 
     def on_unmount(self) -> None:
-        """Stop the background scheduler when the app exits."""
-        self.engine.stop_scheduler()
+        """Stop background workers and close the local engine once."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.engine.close()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ top bar
     def _tick_clock(self) -> None:
         """Update the clock once a second."""
         clock, date = clock_parts()
-        self.query_one(TopBar).update_clock(clock, date)
+        try:
+            self.query_one(TopBar).update_clock(clock, date)
+        except Exception:
+            pass
 
     def update_topbar(self) -> None:
-        """Refresh network, scan and clock metadata."""
-        targets = self.engine.scanner.plan_targets()
-        network = escape(targets[0]) if targets else "no network"
-        method = self.engine.scanner.effective_method()
-        if self.engine.scanning:
-            elapsed = int(time.monotonic() - (self._scanning_since or time.monotonic()))
-            scan_line = f"[#22d3ee]◉ scanning[/] [dim]{elapsed}s · {method}[/]"
-        else:
-            last = self.engine.last_scan()
-            when = ago(last.get("started_at")) if last else "never"
-            scan_line = f"[dim]last scan {when} · {method}[/]"
-        clock, date = clock_parts()
-        self.query_one(TopBar).update_meta(
-            f"[#34d399]●[/] {network}",
-            scan_line,
-            clock,
-            date,
-        )
-        db_file = Path(self.engine.db.path)
-        size = human_bytes(db_file.stat().st_size) if db_file.exists() else "0 B"
-        self.query_one("#footer-meta", Static).update(
-            f"v{VERSION}  ·  {self.theme}  ·  db {size}"
-        )
+        """Refresh active network, scan state and footer metadata."""
+        try:
+            targets = self.engine.scanner.plan_targets()
+            network = escape(targets[0]) if targets else "no network"
+            method = self.engine.scanner.effective_method()
+            if self.engine.scanning:
+                elapsed = int(time.monotonic() - (self._scanning_since or time.monotonic()))
+                progress = getattr(self.engine, "scan_progress", "") or ""
+                extra = f" · {escape(progress)}" if progress else ""
+                scan_line = f"[#7dcfff]◉ scanning[/] [dim]{elapsed}s · {escape(method)}{extra}[/]"
+            else:
+                last = self.engine.last_scan()
+                when = ago(last.get("started_at")) if last else "never"
+                scan_line = f"[dim]last scan {escape(when)} · {escape(method)}[/]"
+            clock, date = clock_parts()
+            network_line = f"[#9ece6a]●[/] {network}"
+            if self.engine.settings.get_bool("demo_mode"):
+                network_line += " [dim]· demo[/]"
+            elif self._api_running():
+                network_line += " [dim]· api[/]"
+            self.query_one(TopBar).update_meta(network_line, scan_line, clock, date)
+            db_file = Path(self.engine.db.path)
+            size = human_bytes(db_file.stat().st_size) if db_file.exists() else "0 B"
+            self.query_one("#footer-meta", Static).update(
+                f"v{VERSION}  ·  {self.theme}  ·  db {size}"
+            )
+        except Exception:
+            pass
+
+    def _api_running(self) -> bool:
+        """Return whether the local API server is active."""
+        try:
+            return bool(self.engine.api_status().get("running"))
+        except Exception:
+            return False
 
     def refresh_sidebar(self) -> None:
         """Refresh navigation counters and the live network summary."""
         try:
-            counts = self.engine.counts()
+            net = self.engine.active_network()
+            net_id = int(net["id"]) if net else None
+            counts = self.engine.counts(net_id)
             active = max(0, counts.get("total", 0) - counts.get("archived", 0))
-            unread = self.engine.notifier.unread_count()
-            workflows = self.engine.workflows()
-            enabled = sum(1 for rule in workflows if int(rule.get("enabled") or 0))
-            self._nav("dashboard").set_count(counts.get("online", 0))
-            self._nav("devices").set_count(active)
-            self._nav("events").set_count(None)
-            self._nav("presence").set_count(None)
-            self._nav("network").set_count(None)
-            self._nav("scanners").set_count(None)
-            self._nav("automations").set_count(enabled)
-            self._nav("notifications").set_count(unread or None, "alert")
-            self._nav("settings").set_count(None)
-            self._nav("logs").set_count(None)
-            self._nav("help").set_count(None)
-            for nav_id in self._nav_ids():
-                self._nav(nav_id).set_active(nav_id == self.current_view)
+            unread = self.engine.unread_alert_count(net_id)
+            try:
+                active_schedules = sum(
+                    1 for row in self.engine.schedules(network_id=net_id)
+                    if row.get("active_now")
+                )
+            except Exception:
+                active_schedules = 0
+            try:
+                network_count = len(self.engine.networks())
+            except Exception:
+                network_count = 0
+
+            badges = {
+                "dashboard": (counts.get("online", 0) or None, ""),
+                "devices": (active or None, ""),
+                "timeline": (unread or None, "alert"),
+                "people": (None, ""),
+                "security": (counts.get("high_risk", 0) or None, "alert"),
+                "tools": (None, ""),
+                "control": (active_schedules or None, ""),
+                "reports": (None, ""),
+                "networks": (network_count if network_count > 1 else None, ""),
+                "settings": (None, ""),
+                "help": (None, ""),
+            }
+            for nav_id in NAV_IDS:
+                item = self._nav(nav_id)
+                count, tone = badges.get(nav_id, (None, ""))
+                item.set_count(count, tone)
+                item.set_active(nav_id == self.current_view)
+
             targets = self.engine.scanner.plan_targets()
+            demo = self.engine.settings.get_bool("demo_mode")
             self.query_one("#sidebar-status", Static).update(
-                f"[#34d399]●[/] {counts.get('online', 0)} online  "
-                f"[#fb7185]▼[/] {counts.get('down', 0)} down\n"
-                f"[#fbbf24]◐[/] {counts.get('sleeping', 0)} sleeping  "
-                f"[#22d3ee]✦[/] {counts.get('new', 0)} new\n"
+                f"[#9ece6a]●[/] {counts.get('online', 0)} online  "
+                f"[#7f849c]○[/] {counts.get('offline', 0)} offline\n"
+                f"[#f7768e]⊘[/] {counts.get('blocked', 0)} blocked  "
+                f"[#7dcfff]✦[/] {counts.get('new', 0)} new\n"
                 f"[dim]{escape(targets[0]) if targets else 'no target'}[/]\n"
-                f"[dim]{self.engine.scanner.effective_method()} · v{VERSION}[/]"
+                f"[dim]{escape(self.engine.scanner.effective_method())}"
+                f"{' · demo mode' if demo else ''} · v{VERSION}[/]"
             )
         except Exception:
-            # The sidebar must never be able to crash the app during startup.
+            # The sidebar must never crash the app during startup.
             pass
-
-    def _nav_ids(self) -> list[str]:
-        """Return every navigation identifier."""
-        return [
-            "dashboard",
-            "devices",
-            "events",
-            "presence",
-            "network",
-            "scanners",
-            "automations",
-            "notifications",
-            "settings",
-            "logs",
-            "help",
-        ]
 
     def _nav(self, nav_id: str) -> NavItem:
         """Return a navigation row by id."""
@@ -240,17 +324,26 @@ class NetAlertZApp(App):
 
     def switch_view(self, nav_id: str, notify: bool = True) -> None:
         """Show one view and refresh its data."""
-        if nav_id not in self._nav_ids():
+        if nav_id not in NAV_IDS:
             return
         self.current_view = nav_id
-        switcher = self.query_one("#content", ContentSwitcher)
-        switcher.current = f"view-{nav_id}"
-        view = self.query_one(f"#view-{nav_id}", BaseView)
+        try:
+            switcher = self.query_one("#content", ContentSwitcher)
+            switcher.current = f"view-{nav_id}"
+            view = self.query_one(f"#view-{nav_id}", BaseView)
+        except Exception:
+            return
         view.refresh_view()
         self._focus_view(view)
-        for candidate in self._nav_ids():
-            self._nav(candidate).set_active(candidate == nav_id)
-        self.query_one(TopBar).update_view(view.nav_title, view.nav_subtitle)
+        for candidate in NAV_IDS:
+            try:
+                self._nav(candidate).set_active(candidate == nav_id)
+            except Exception:
+                pass
+        try:
+            self.query_one(TopBar).update_view(view.nav_title, view.nav_subtitle)
+        except Exception:
+            pass
         if notify:
             self.update_topbar()
 
@@ -262,63 +355,58 @@ class NetAlertZApp(App):
         for widget_type in (DataTable, Tree, RichLog, Input):
             for widget in view.query(widget_type):
                 try:
-                    if widget.is_mounted and widget.display:
+                    if widget.is_mounted and widget.display and not getattr(widget, "disabled", False):
                         widget.focus()
                         return
                 except Exception:
                     continue
 
     def action_view_dashboard(self) -> None:
-        """Jump to the dashboard."""
         self.switch_view("dashboard")
 
     def action_view_devices(self) -> None:
-        """Jump to devices."""
         self.switch_view("devices")
 
-    def action_view_events(self) -> None:
-        """Jump to events."""
-        self.switch_view("events")
+    def action_view_timeline(self) -> None:
+        self.switch_view("timeline")
 
-    def action_view_presence(self) -> None:
-        """Jump to presence."""
-        self.switch_view("presence")
+    def action_view_people(self) -> None:
+        self.switch_view("people")
 
-    def action_view_network(self) -> None:
-        """Jump to the network tree."""
-        self.switch_view("network")
+    def action_view_security(self) -> None:
+        self.switch_view("security")
 
-    def action_view_scanners(self) -> None:
-        """Jump to scanners."""
-        self.switch_view("scanners")
+    def action_view_tools(self) -> None:
+        self.switch_view("tools")
 
-    def action_view_automations(self) -> None:
-        """Jump to automations."""
-        self.switch_view("automations")
+    def action_view_control(self) -> None:
+        self.switch_view("control")
 
-    def action_view_notifications(self) -> None:
-        """Jump to alerts."""
-        self.switch_view("notifications")
+    def action_view_reports(self) -> None:
+        self.switch_view("reports")
+
+    def action_view_networks(self) -> None:
+        self.switch_view("networks")
 
     def action_view_settings(self) -> None:
-        """Jump to settings."""
         self.switch_view("settings")
 
-    def action_view_logs(self) -> None:
-        """Jump to logs."""
-        self.switch_view("logs")
-
     def action_view_help(self) -> None:
-        """Jump to help."""
         self.switch_view("help")
 
     # -------------------------------------------------------------------- themes
     def apply_theme(self, name: str, persist: bool = True) -> None:
-        """Apply one of the bundled themes."""
-        theme = name if name in THEME_ORDER else "netalertz"
+        """Apply one of the bundled Omarchy-style terminal palettes."""
+        theme = name if name in THEME_ORDER else DEFAULT_THEME
         self.theme = theme
         if persist:
-            self.engine.settings.set("theme", theme)
+            try:
+                self.engine.set_setting("theme", theme)
+            except Exception:
+                try:
+                    self.engine.settings.set("theme", theme)
+                except Exception:
+                    pass
         self.update_topbar()
         self.refresh_sidebar()
 
@@ -349,14 +437,17 @@ class NetAlertZApp(App):
     @work(thread=True, exclusive=True, group="scan")
     def _scan_worker(self) -> None:
         """Run the scan pipeline on a worker thread."""
-        self.engine.scan(trigger="manual")
+        try:
+            self.engine.scan(trigger="manual")
+        except Exception as exc:
+            self.engine.emit("scan_error", message=str(exc)[:300])
 
     def action_scan(self) -> None:
         """Binding target for s."""
         self.start_scan()
 
     def action_refresh(self) -> None:
-        """Refresh the active view."""
+        """Refresh the active view and shell metadata."""
         self.refresh_current()
         self.refresh_sidebar()
         self.update_topbar()
@@ -368,22 +459,25 @@ class NetAlertZApp(App):
             view = self.query_one(f"#view-{self.current_view}", BaseView)
         except Exception:
             return
-        view.refresh_view()
+        try:
+            view.refresh_view()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ events
     def _poll_events(self) -> None:
         """Drain engine events and update the interface."""
-        changed = False
+        dirty_chrome = False
+        dirty_view = False
         for event in self.engine.drain_events(200):
             kind = str(event.get("type") or "")
             if kind == "scan_start":
                 self._scanning_since = time.monotonic()
-                self.update_topbar()
-                changed = True
+                dirty_chrome = True
             elif kind in {"scan_done", "scan_error"}:
                 self._scanning_since = None
-                summary = event.get("summary") or {}
                 if kind == "scan_done":
+                    summary = event.get("summary") or {}
                     self.notify(
                         f"Scan complete · {summary.get('found', 0)} found · "
                         f"{summary.get('new', 0)} new · {summary.get('duration', '?')}s",
@@ -391,26 +485,39 @@ class NetAlertZApp(App):
                     )
                 else:
                     self.notify(str(event.get("message") or "Scan failed"), "error")
-                self.update_topbar()
-                self.refresh_sidebar()
-                self.refresh_current()
-                changed = True
+                dirty_chrome = True
+                dirty_view = True
+            elif kind == "scan_progress":
+                dirty_chrome = True
             elif kind == "notification":
-                self.notify(
-                    str(event.get("content") or "New alert"),
-                    SEVERITY.get(str(event.get("level")), "information"),
-                )
-                changed = True
-            elif kind in {"devices_changed", "workflows_changed", "settings_changed"}:
-                self.refresh_sidebar()
-                self.refresh_current()
-                changed = True
-        if changed:
+                severity = SEVERITY.get(str(event.get("level") or ""), "information")
+                self.notify(str(event.get("content") or "New alert"), severity)
+                dirty_chrome = True
+                dirty_view = True
+            elif kind == "settings_changed":
+                if str(event.get("key") or "") == "theme":
+                    saved = str(self.engine.settings.get("theme") or DEFAULT_THEME)
+                    if saved in THEME_ORDER and saved != self.theme:
+                        self.apply_theme(saved, persist=False)
+                dirty_chrome = True
+                dirty_view = True
+            elif kind in CHANGE_EVENTS:
+                dirty_chrome = True
+                dirty_view = True
+            elif kind == "scheduler_error":
+                self.notify(f"Scheduler: {event.get('message') or 'unknown error'}", "warning")
+            elif kind in {"scheduler_started", "audit_start", "speedtest_start"}:
+                continue
+        if dirty_chrome:
+            self.update_topbar()
             self.refresh_sidebar()
+        if dirty_view:
+            self.refresh_current()
 
     def _tick_refresh(self) -> None:
         """Periodically refresh the visible view and metadata."""
         self.update_topbar()
+        self.refresh_sidebar()
         if self.engine.scanning:
             return
         try:
@@ -421,23 +528,29 @@ class NetAlertZApp(App):
             pass
 
     # ------------------------------------------------------------------ devices
-    def open_device(self, mac: str) -> None:
-        """Open the detail modal for a device key."""
-        if not mac:
+    def open_device(self, ref: Any) -> None:
+        """Open the device detail modal by id, MAC, IP or name."""
+        if ref in (None, ""):
             return
-        device = self.engine.get_device(mac)
-        if device is None:
-            self.notify(f"Device not found: {mac}", "warning")
-            return
-        self.push_screen(DeviceDetailScreen(self.engine, str(device["mac"])))
+        try:
+            device = self.engine.find_device(ref)
+            if device is None:
+                self.notify(f"Device not found: {ref}", "warning")
+                return
+            self.push_screen(DeviceDetailScreen(self.engine, device.get("id", ref)))
+        except Exception as exc:
+            self.notify(f"Could not open device: {exc}", "error")
 
     def notify(self, message: str, severity: str = "information", **kwargs) -> None:  # type: ignore[override]
-        """Show a toast, tolerating invalid severities from callers."""
+        """Show a toast, normalising invalid severities from callers."""
         if severity not in {"information", "warning", "error"}:
             severity = "information"
-        super().notify(message, severity=severity, **kwargs)
+        try:
+            super().notify(str(message), severity=severity, **kwargs)  # type: ignore[arg-type]
+        except Exception:
+            pass
 
 
 def run() -> None:
     """Entry point used by the CLI."""
-    NetAlertZApp().run()
+    FingTUIApp().run()

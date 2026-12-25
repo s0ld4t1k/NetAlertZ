@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch NetAlertZ without Docker. Creates .venv and installs dependencies once.
+# Launch FingTUI without Docker. Creates .venv and installs dependencies once.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 PYTHON="${PYTHON:-python3}"
 
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
-    echo "NetAlertZ: $PYTHON was not found. Install Python 3.10+ and try again." >&2
+    echo "FingTUI: $PYTHON was not found. Install Python 3.10+ and try again." >&2
     exit 1
 fi
 

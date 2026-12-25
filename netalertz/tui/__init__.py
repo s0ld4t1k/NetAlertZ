@@ -1,5 +1,5 @@
-"""NetAlertZ TUI package."""
+"""FingTUI TUI package."""
 
-from .app import NetAlertZApp
+from .app import FingTUIApp
 
-__all__ = ["NetAlertZApp"]
+__all__ = ["FingTUIApp"]

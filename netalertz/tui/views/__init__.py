@@ -2,30 +2,30 @@
 
 from __future__ import annotations
 
-from .automations import AutomationsView
 from .base import BaseView
+from .control import ControlView
 from .dashboard import DashboardView
 from .devices import DevicesView
-from .events import EventsView
 from .help import HelpView
-from .logs import LogsView
-from .network import NetworkView
-from .notifications import NotificationsView
-from .presence import PresenceView
-from .scanners import ScannersView
+from .networks import NetworksView
+from .people import PeopleView
+from .reports import ReportsView
+from .security import SecurityView
 from .settings import SettingsView
+from .timeline import TimelineView
+from .tools import ToolsView
 
 VIEW_CLASSES = [
     DashboardView,
     DevicesView,
-    EventsView,
-    PresenceView,
-    NetworkView,
-    ScannersView,
-    AutomationsView,
-    NotificationsView,
+    TimelineView,
+    PeopleView,
+    SecurityView,
+    ToolsView,
+    ControlView,
+    ReportsView,
+    NetworksView,
     SettingsView,
-    LogsView,
     HelpView,
 ]
 
